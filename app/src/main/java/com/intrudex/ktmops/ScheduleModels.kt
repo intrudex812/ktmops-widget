@@ -1,6 +1,5 @@
 package com.intrudex.ktmops
 
-import android.graphics.Color
 import org.json.JSONObject
 import java.util.Calendar
 
@@ -71,13 +70,6 @@ data class BellSlot(
     val endStr: String
 )
 
-data class WidgetPalette(
-    val primary: Int,
-    val secondary: Int,
-    val tertiary: Int,
-    val titleColor: Int
-)
-
 data class WidgetUiState(
     val mode: String,
     val statusTag: String,
@@ -99,18 +91,17 @@ data class WidgetUiState(
     val activePair: Int?,
     val nextPair: Int?,
     val pastPairs: Set<Int>,
-    val palette: WidgetPalette,
     val isOnline: Boolean,
     val dayStartEnd: String,
     val activeLessonsCount: Int
 ) {
-    // Гарантирует подсветку строго ОДНОЙ пары в любой момент времени
+    // Строго одна подсвеченная пара в любой момент времени
     val highlightedPair: Int?
         get() = activePair ?: nextPair
 }
 
 object ScheduleEngine {
-    const val JSON_URL = "https://intrudex812.github.io/raspisanie/schedule.json"
+    const val DEFAULT_JSON_URL = "https://intrudex812.github.io/raspisanie/schedule.json"
 
     val bellSlots = listOf(
         BellSlot(1, 1, 9 * 60, 9 * 60 + 40, "09:00", "09:40"),
@@ -163,36 +154,7 @@ object ScheduleEngine {
     fun pairTimeRange(pair: Int): String {
         val slots = bellSlots.filter { it.pair == pair }
         if (slots.isEmpty()) return ""
-        return "${slots.first().startStr} – ${slots.last().endStr}"
-    }
-
-    fun paletteForMode(mode: String): WidgetPalette {
-        return when (mode) {
-            "break", "before" -> WidgetPalette(
-                primary = Color.parseColor("#34D399"),
-                secondary = Color.parseColor("#06B6D4"),
-                tertiary = Color.parseColor("#10B981"),
-                titleColor = if (mode == "break") Color.parseColor("#A7F3D0") else Color.WHITE
-            )
-            "nextday" -> WidgetPalette(
-                primary = Color.parseColor("#818CF8"),
-                secondary = Color.parseColor("#38BDF8"),
-                tertiary = Color.parseColor("#C084FC"),
-                titleColor = Color.WHITE
-            )
-            "lesson" -> WidgetPalette(
-                primary = Color.parseColor("#22D3EE"),
-                secondary = Color.parseColor("#6366F1"),
-                tertiary = Color.parseColor("#A855F7"),
-                titleColor = Color.WHITE
-            )
-            else -> WidgetPalette(
-                primary = Color.parseColor("#A78BFA"),
-                secondary = Color.parseColor("#3B82F6"),
-                tertiary = Color.parseColor("#EC4899"),
-                titleColor = Color.WHITE
-            )
-        }
+        return "${slots.first().startStr}–${slots.last().endStr}"
     }
 
     fun parseSchedule(rawJson: String?): ScheduleData {
@@ -313,7 +275,7 @@ object ScheduleEngine {
         val displayActiveSlots = activeSlotsFor(displayItems)
         val activeLessonsCount = displayItems.count { it.hasSubject() }
         val dayStartEnd = if (displayActiveSlots.isNotEmpty()) {
-            "${displayActiveSlots.first().startStr} – ${displayActiveSlots.last().endStr}"
+            "${displayActiveSlots.first().startStr}–${displayActiveSlots.last().endStr}"
         } else {
             "Свободный день"
         }
@@ -338,8 +300,6 @@ object ScheduleEngine {
             }
         }
 
-        val palette = paletteForMode(mode)
-
         return when (mode) {
             "nextday" -> {
                 val targetPair = nextSlot!!.pair
@@ -359,13 +319,12 @@ object ScheduleEngine {
                     ringText = nextSlot.startStr,
                     ringUnit = "СТАРТ",
                     ringRatio = 1f,
-                    nextLabel = "Начало в ${nextSlot.startStr}",
+                    nextLabel = "Старт в ${nextSlot.startStr}",
                     nextSubj = pairApproachPhrase(targetPair),
                     items = displayItems,
                     activePair = null,
                     nextPair = targetPair,
                     pastPairs = emptySet(),
-                    palette = palette,
                     isOnline = isOnline,
                     dayStartEnd = dayStartEnd,
                     activeLessonsCount = activeLessonsCount
@@ -383,7 +342,7 @@ object ScheduleEngine {
                     displayDayKey = displayKey,
                     dayLabel = dayLabel,
                     badgeText = "ПАРА $targetPair",
-                    subText = if (item.room.isNotBlank()) "· каб. ${item.room} · в ${nextSlot.startStr}" else "· старт в ${nextSlot.startStr}",
+                    subText = if (item.room.isNotBlank()) "· каб. ${item.room} · в ${nextSlot.startStr}" else "· в ${nextSlot.startStr}",
                     roomText = item.room,
                     timeWindowText = pairTimeRange(targetPair),
                     mainTitle = item.shortSubject(),
@@ -397,7 +356,6 @@ object ScheduleEngine {
                     activePair = null,
                     nextPair = targetPair,
                     pastPairs = pastSet,
-                    palette = palette,
                     isOnline = isOnline,
                     dayStartEnd = dayStartEnd,
                     activeLessonsCount = activeLessonsCount
@@ -427,19 +385,18 @@ object ScheduleEngine {
                     badgeText = "ПАРА ${cur.pair}$halfStr",
                     subText = if (item.room.isNotBlank()) "· каб. ${item.room} · до ${cur.endStr}" else "· до ${cur.endStr}",
                     roomText = item.room,
-                    timeWindowText = "${cur.startStr} – ${cur.endStr}",
+                    timeWindowText = "${cur.startStr}–${cur.endStr}",
                     mainTitle = item.shortSubject(),
                     noteText = item.note,
                     ringText = remain.toString(),
                     ringUnit = "МИН",
                     ringRatio = (remain / total.toFloat()).coerceIn(0f, 1f),
-                    nextLabel = if (nextSlot?.pair == cur.pair) "Далее (5 мин пер.):" else "Далее:",
+                    nextLabel = if (nextSlot?.pair == cur.pair) "Перерыв 5 мин:" else "Далее:",
                     nextSubj = nextText,
                     items = displayItems,
                     activePair = cur.pair,
                     nextPair = null,
                     pastPairs = pastSet,
-                    palette = palette,
                     isOnline = isOnline,
                     dayStartEnd = dayStartEnd,
                     activeLessonsCount = activeLessonsCount
@@ -465,7 +422,7 @@ object ScheduleEngine {
                     badgeText = if (total <= 5) "5-МИНУТКА" else "ПЕРЕМЕНА",
                     subText = if (nItem.room.isNotBlank()) "· каб. ${nItem.room} · в ${nxt.startStr}" else "· звонок в ${nxt.startStr}",
                     roomText = nItem.room,
-                    timeWindowText = "${prev.endStr} – ${nxt.startStr}",
+                    timeWindowText = "${prev.endStr}–${nxt.startStr}",
                     mainTitle = "Перемена",
                     noteText = if (nItem.note.isNotBlank()) "Далее: ${nItem.note}" else "",
                     ringText = remain.toString(),
@@ -477,7 +434,6 @@ object ScheduleEngine {
                     activePair = null,
                     nextPair = nxt.pair,
                     pastPairs = pastSet,
-                    palette = palette,
                     isOnline = isOnline,
                     dayStartEnd = dayStartEnd,
                     activeLessonsCount = activeLessonsCount
@@ -499,13 +455,12 @@ object ScheduleEngine {
                     ringText = "—",
                     ringUnit = "",
                     ringRatio = 0f,
-                    nextLabel = "Отдыхай",
-                    nextSubj = "Свободен",
+                    nextLabel = "Отдых",
+                    nextSubj = "Свободный день",
                     items = displayItems,
                     activePair = null,
                     nextPair = null,
                     pastPairs = emptySet(),
-                    palette = palette,
                     isOnline = isOnline,
                     dayStartEnd = dayStartEnd,
                     activeLessonsCount = activeLessonsCount
