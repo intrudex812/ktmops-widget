@@ -80,11 +80,14 @@ data class WidgetPalette(
 
 data class WidgetUiState(
     val mode: String,
+    val statusTag: String,
     val period: String,
     val displayDayKey: String,
     val dayLabel: String,
     val badgeText: String,
     val subText: String,
+    val roomText: String,
+    val timeWindowText: String,
     val mainTitle: String,
     val noteText: String,
     val ringText: String,
@@ -97,8 +100,14 @@ data class WidgetUiState(
     val nextPair: Int?,
     val pastPairs: Set<Int>,
     val palette: WidgetPalette,
-    val isOnline: Boolean
-)
+    val isOnline: Boolean,
+    val dayStartEnd: String,
+    val activeLessonsCount: Int
+) {
+    // Гарантирует подсветку строго ОДНОЙ пары в любой момент времени
+    val highlightedPair: Int?
+        get() = activePair ?: nextPair
+}
 
 object ScheduleEngine {
     const val JSON_URL = "https://intrudex812.github.io/raspisanie/schedule.json"
@@ -143,6 +152,14 @@ object ScheduleEngine {
         return dayKeys[idx]
     }
 
+    fun pairStartStr(pair: Int): String {
+        return bellSlots.firstOrNull { it.pair == pair }?.startStr ?: ""
+    }
+
+    fun pairEndStr(pair: Int): String {
+        return bellSlots.lastOrNull { it.pair == pair }?.endStr ?: ""
+    }
+
     fun pairTimeRange(pair: Int): String {
         val slots = bellSlots.filter { it.pair == pair }
         if (slots.isEmpty()) return ""
@@ -153,26 +170,26 @@ object ScheduleEngine {
         return when (mode) {
             "break", "before" -> WidgetPalette(
                 primary = Color.parseColor("#34D399"),
-                secondary = Color.parseColor("#2DD4BF"),
+                secondary = Color.parseColor("#06B6D4"),
                 tertiary = Color.parseColor("#10B981"),
-                titleColor = if (mode == "break") Color.parseColor("#6EE7B7") else Color.WHITE
+                titleColor = if (mode == "break") Color.parseColor("#A7F3D0") else Color.WHITE
             )
             "nextday" -> WidgetPalette(
                 primary = Color.parseColor("#818CF8"),
                 secondary = Color.parseColor("#38BDF8"),
-                tertiary = Color.parseColor("#A78BFA"),
+                tertiary = Color.parseColor("#C084FC"),
                 titleColor = Color.WHITE
             )
             "lesson" -> WidgetPalette(
-                primary = Color.parseColor("#38BDF8"),
-                secondary = Color.parseColor("#818CF8"),
-                tertiary = Color.parseColor("#0EA5E9"),
+                primary = Color.parseColor("#22D3EE"),
+                secondary = Color.parseColor("#6366F1"),
+                tertiary = Color.parseColor("#A855F7"),
                 titleColor = Color.WHITE
             )
             else -> WidgetPalette(
                 primary = Color.parseColor("#A78BFA"),
                 secondary = Color.parseColor("#3B82F6"),
-                tertiary = Color.parseColor("#6366F1"),
+                tertiary = Color.parseColor("#EC4899"),
                 titleColor = Color.WHITE
             )
         }
@@ -293,6 +310,14 @@ object ScheduleEngine {
         val displayKey = dayKeys[displayDow]
         val displayDayName = fullDayNames[displayKey] ?: ""
         val byNum = displayItems.associateBy { it.num }
+        val displayActiveSlots = activeSlotsFor(displayItems)
+        val activeLessonsCount = displayItems.count { it.hasSubject() }
+        val dayStartEnd = if (displayActiveSlots.isNotEmpty()) {
+            "${displayActiveSlots.first().startStr} – ${displayActiveSlots.last().endStr}"
+        } else {
+            "Свободный день"
+        }
+
         val dayLabel = if (mode == "nextday" && dayOffset == 1) {
             "ЗАВТРА · $displayDayName"
         } else {
@@ -321,11 +346,14 @@ object ScheduleEngine {
                 val item = byNum[targetPair]!!
                 WidgetUiState(
                     mode = mode,
+                    statusTag = if (dayOffset == 1) "ЗАВТРА" else "БЛИЖАЙШАЯ",
                     period = data.period,
                     displayDayKey = displayKey,
                     dayLabel = dayLabel,
                     badgeText = "ПАРА $targetPair",
                     subText = if (item.room.isNotBlank()) "· каб. ${item.room}" else "",
+                    roomText = item.room,
+                    timeWindowText = pairTimeRange(targetPair),
                     mainTitle = item.shortSubject(),
                     noteText = item.note,
                     ringText = nextSlot.startStr,
@@ -338,7 +366,9 @@ object ScheduleEngine {
                     nextPair = targetPair,
                     pastPairs = emptySet(),
                     palette = palette,
-                    isOnline = isOnline
+                    isOnline = isOnline,
+                    dayStartEnd = dayStartEnd,
+                    activeLessonsCount = activeLessonsCount
                 )
             }
             "before" -> {
@@ -348,11 +378,14 @@ object ScheduleEngine {
                 val showClock = diff > 99
                 WidgetUiState(
                     mode = mode,
+                    statusTag = "СКОРО СТАРТ",
                     period = data.period,
                     displayDayKey = displayKey,
                     dayLabel = dayLabel,
                     badgeText = "ПАРА $targetPair",
                     subText = if (item.room.isNotBlank()) "· каб. ${item.room} · в ${nextSlot.startStr}" else "· старт в ${nextSlot.startStr}",
+                    roomText = item.room,
+                    timeWindowText = pairTimeRange(targetPair),
                     mainTitle = item.shortSubject(),
                     noteText = item.note,
                     ringText = if (showClock) nextSlot.startStr else diff.toString(),
@@ -365,7 +398,9 @@ object ScheduleEngine {
                     nextPair = targetPair,
                     pastPairs = pastSet,
                     palette = palette,
-                    isOnline = isOnline
+                    isOnline = isOnline,
+                    dayStartEnd = dayStartEnd,
+                    activeLessonsCount = activeLessonsCount
                 )
             }
             "lesson" -> {
@@ -385,11 +420,14 @@ object ScheduleEngine {
                 }
                 WidgetUiState(
                     mode = mode,
+                    statusTag = "ИДЁТ ПАРА",
                     period = data.period,
                     displayDayKey = displayKey,
                     dayLabel = dayLabel,
                     badgeText = "ПАРА ${cur.pair}$halfStr",
                     subText = if (item.room.isNotBlank()) "· каб. ${item.room} · до ${cur.endStr}" else "· до ${cur.endStr}",
+                    roomText = item.room,
+                    timeWindowText = "${cur.startStr} – ${cur.endStr}",
                     mainTitle = item.shortSubject(),
                     noteText = item.note,
                     ringText = remain.toString(),
@@ -399,10 +437,12 @@ object ScheduleEngine {
                     nextSubj = nextText,
                     items = displayItems,
                     activePair = cur.pair,
-                    nextPair = if (nextSlot?.pair != cur.pair) nextSlot?.pair else null,
+                    nextPair = null,
                     pastPairs = pastSet,
                     palette = palette,
-                    isOnline = isOnline
+                    isOnline = isOnline,
+                    dayStartEnd = dayStartEnd,
+                    activeLessonsCount = activeLessonsCount
                 )
             }
             "break" -> {
@@ -418,11 +458,14 @@ object ScheduleEngine {
                 }
                 WidgetUiState(
                     mode = mode,
+                    statusTag = if (total <= 5) "5-МИНУТКА" else "ПЕРЕМЕНА",
                     period = data.period,
                     displayDayKey = displayKey,
                     dayLabel = dayLabel,
                     badgeText = if (total <= 5) "5-МИНУТКА" else "ПЕРЕМЕНА",
                     subText = if (nItem.room.isNotBlank()) "· каб. ${nItem.room} · в ${nxt.startStr}" else "· звонок в ${nxt.startStr}",
+                    roomText = nItem.room,
+                    timeWindowText = "${prev.endStr} – ${nxt.startStr}",
                     mainTitle = "Перемена",
                     noteText = if (nItem.note.isNotBlank()) "Далее: ${nItem.note}" else "",
                     ringText = remain.toString(),
@@ -435,17 +478,22 @@ object ScheduleEngine {
                     nextPair = nxt.pair,
                     pastPairs = pastSet,
                     palette = palette,
-                    isOnline = isOnline
+                    isOnline = isOnline,
+                    dayStartEnd = dayStartEnd,
+                    activeLessonsCount = activeLessonsCount
                 )
             }
             else -> {
                 WidgetUiState(
                     mode = mode,
+                    statusTag = "ВЫХОДНОЙ",
                     period = data.period,
                     displayDayKey = displayKey,
                     dayLabel = dayLabel,
                     badgeText = "ВЫХОДНОЙ",
                     subText = "",
+                    roomText = "",
+                    timeWindowText = "",
                     mainTitle = "Пар нет",
                     noteText = "",
                     ringText = "—",
@@ -458,7 +506,9 @@ object ScheduleEngine {
                     nextPair = null,
                     pastPairs = emptySet(),
                     palette = palette,
-                    isOnline = isOnline
+                    isOnline = isOnline,
+                    dayStartEnd = dayStartEnd,
+                    activeLessonsCount = activeLessonsCount
                 )
             }
         }
