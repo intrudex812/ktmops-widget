@@ -4,10 +4,13 @@ import android.app.AlarmManager
 import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.*
 import android.os.Build
+import android.os.Bundle
 import android.widget.RemoteViews
 import java.net.HttpURLConnection
 import java.net.URL
@@ -22,10 +25,20 @@ class ScheduleWidgetProvider : AppWidgetProvider() {
         fetchRemoteAsync(context)
     }
 
+    override fun onAppWidgetOptionsChanged(
+        context: Context,
+        appWidgetManager: AppWidgetManager,
+        appWidgetId: Int,
+        newOptions: Bundle
+    ) {
+        super.onAppWidgetOptionsChanged(context, appWidgetManager, appWidgetId, newOptions)
+        renderAll(context, appWidgetManager, intArrayOf(appWidgetId))
+    }
+
     override fun onReceive(context: Context, intent: Intent) {
         super.onReceive(context, intent)
         val mgr = AppWidgetManager.getInstance(context)
-        val ids = mgr.getAppWidgetIds(android.content.ComponentName(context, ScheduleWidgetProvider::class.java))
+        val ids = mgr.getAppWidgetIds(ComponentName(context, ScheduleWidgetProvider::class.java))
         if (ids.isEmpty()) return
 
         if (intent.action == ACTION_TICK || intent.action == Intent.ACTION_TIME_TICK) {
@@ -51,9 +64,9 @@ class ScheduleWidgetProvider : AppWidgetProvider() {
     companion object {
         const val ACTION_TICK = "com.intrudex.ktmops.ACTION_TICK"
         const val ACTION_REFRESH = "com.intrudex.ktmops.ACTION_REFRESH"
-        private const val PREFS_NAME = "ktmops_widget_prefs"
-        private const val KEY_JSON = "cached_schedule_json"
-        private const val KEY_ONLINE = "last_online"
+        const val PREFS_NAME = "ktmops_widget_prefs"
+        const val KEY_JSON = "cached_schedule_json"
+        const val KEY_ONLINE = "last_online"
 
         private fun tickPendingIntent(context: Context): PendingIntent {
             val intent = Intent(context, ScheduleWidgetProvider::class.java).apply {
@@ -67,7 +80,7 @@ class ScheduleWidgetProvider : AppWidgetProvider() {
             val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
             val cal = Calendar.getInstance().apply {
                 set(Calendar.SECOND, 0)
-                set(Calendar.MILLISECOND, 120)
+                set(Calendar.MILLISECOND, 150)
                 add(Calendar.MINUTE, 1)
             }
             val pi = tickPendingIntent(context)
@@ -86,8 +99,8 @@ class ScheduleWidgetProvider : AppWidgetProvider() {
             thread {
                 try {
                     val conn = (URL("${ScheduleEngine.JSON_URL}?t=${System.currentTimeMillis()}").openConnection() as HttpURLConnection).apply {
-                        connectTimeout = 5000
-                        readTimeout = 5000
+                        connectTimeout = 6000
+                        readTimeout = 6000
                         setRequestProperty("Cache-Control", "no-cache")
                     }
                     if (conn.responseCode == 200) {
@@ -98,7 +111,7 @@ class ScheduleWidgetProvider : AppWidgetProvider() {
                                 .putBoolean(KEY_ONLINE, true)
                                 .apply()
                             val mgr = AppWidgetManager.getInstance(context)
-                            val ids = mgr.getAppWidgetIds(android.content.ComponentName(context, ScheduleWidgetProvider::class.java))
+                            val ids = mgr.getAppWidgetIds(ComponentName(context, ScheduleWidgetProvider::class.java))
                             if (ids.isNotEmpty()) {
                                 renderAll(context, mgr, ids)
                             }
@@ -117,15 +130,37 @@ class ScheduleWidgetProvider : AppWidgetProvider() {
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             val rawJson = prefs.getString(KEY_JSON, null)
             val isOnline = prefs.getBoolean(KEY_ONLINE, false)
-            val daysMap = ScheduleEngine.parseSchedule(rawJson)
-            val uiState = ScheduleEngine.computeState(daysMap, isOnline)
+            val scheduleData = ScheduleEngine.parseSchedule(rawJson)
+            val uiState = ScheduleEngine.computeState(scheduleData, isOnline)
+            val isLandscape = context.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
 
             for (id in ids) {
-                val bmp = drawWidgetBitmap(context, uiState, widthPx = 920, heightPx = 420)
+                val opts = mgr.getAppWidgetOptions(id)
+                val rawW = if (isLandscape) {
+                    opts.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH, 0)
+                } else {
+                    opts.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 0)
+                }
+                val rawH = if (isLandscape) {
+                    opts.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 0)
+                } else {
+                    opts.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, 0)
+                }
+
+                val widthDp = (if (rawW > 0) rawW.toFloat() else 340f).coerceIn(220f, 520f)
+                val heightDp = (if (rawH > 0) rawH.toFloat() else 160f).coerceIn(115f, 300f)
+
+                val pxScale = 3f
+                val wPx = (widthDp * pxScale).toInt().coerceIn(660, 1280)
+                val hPx = (heightDp * pxScale).toInt().coerceIn(345, 720)
+
+                val bmp = drawWidgetBitmap(uiState, wPx, hPx)
                 val rv = RemoteViews(context.packageName, R.layout.widget_layout)
                 rv.setImageViewBitmap(R.id.widget_canvas_view, bmp)
 
-                val openAppIntent = Intent(context, MainActivity::class.java)
+                val openAppIntent = Intent(context, MainActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                }
                 val pi = PendingIntent.getActivity(
                     context, id, openAppIntent,
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
@@ -135,266 +170,464 @@ class ScheduleWidgetProvider : AppWidgetProvider() {
             }
         }
 
-        private fun drawWidgetBitmap(context: Context, state: WidgetUiState, widthPx: Int, heightPx: Int): Bitmap {
+        private fun baselineY(centerY: Float, paint: Paint): Float {
+            val fm = paint.fontMetrics
+            return centerY - (fm.ascent + fm.descent) / 2f
+        }
+
+        private fun ellipsizeText(text: String, paint: Paint, maxWidth: Float): String {
+            if (maxWidth <= 0f || text.isEmpty()) return ""
+            if (paint.measureText(text) <= maxWidth) return text
+            val ellipsis = "…"
+            val eWidth = paint.measureText(ellipsis)
+            val count = paint.breakText(text, true, (maxWidth - eWidth).coerceAtLeast(0f), null)
+            return if (count > 0) text.substring(0, count).trimEnd() + ellipsis else ellipsis
+        }
+
+        private fun withAlpha(color: Int, alpha: Int): Int {
+            return Color.argb(alpha.coerceIn(0, 255), Color.red(color), Color.green(color), Color.blue(color))
+        }
+
+        private fun drawWidgetBitmap(state: WidgetUiState, widthPx: Int, heightPx: Int): Bitmap {
             val bmp = Bitmap.createBitmap(widthPx, heightPx, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(bmp)
-            val density = context.resources.displayMetrics.density
-            fun dp(v: Float) = v * density
 
             val w = widthPx.toFloat()
             val h = heightPx.toFloat()
-            val radius = dp(22f)
+            // Виртуальный масштаб: идеально сохраняет пропорции на любом DPI и размере виджета
+            val u = minOf(w / 340f, h / 160f)
+            val radius = 22f * u
 
+            val cardRect = RectF(0f, 0f, w, h)
             val clipPath = Path().apply {
-                addRoundRect(RectF(0f, 0f, w, h), radius, radius, Path.Direction.CW)
+                addRoundRect(cardRect, radius, radius, Path.Direction.CW)
             }
             canvas.save()
             canvas.clipPath(clipPath)
 
-            // Тёмная стеклянная база + градиентные сферы под цвет пары
-            canvas.drawColor(Color.parseColor("#080B12"))
+            // 1. Глубокая база + 3 мягкие аврора-сферы
+            canvas.drawColor(Color.parseColor("#07090E"))
 
-            val orb1Paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            val orb1 = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 shader = RadialGradient(
-                    w * 0.16f, h * 0.12f, w * 0.55f,
-                    Color.argb(115, Color.red(state.palette.primary), Color.green(state.palette.primary), Color.blue(state.palette.primary)),
+                    w * 0.14f, h * 0.08f, w * 0.56f,
+                    withAlpha(state.palette.primary, 118),
                     Color.TRANSPARENT, Shader.TileMode.CLAMP
                 )
             }
-            canvas.drawRect(0f, 0f, w, h, orb1Paint)
+            canvas.drawRect(cardRect, orb1)
 
-            val orb2Paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            val orb2 = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 shader = RadialGradient(
-                    w * 0.85f, h * 0.88f, w * 0.52f,
-                    Color.argb(105, Color.red(state.palette.secondary), Color.green(state.palette.secondary), Color.blue(state.palette.secondary)),
+                    w * 0.88f, h * 0.92f, w * 0.54f,
+                    withAlpha(state.palette.secondary, 102),
                     Color.TRANSPARENT, Shader.TileMode.CLAMP
                 )
             }
-            canvas.drawRect(0f, 0f, w, h, orb2Paint)
+            canvas.drawRect(cardRect, orb2)
 
-            // Диагональный блик стекла
-            val glassPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            val orb3 = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = RadialGradient(
+                    w * 0.48f, h * 0.45f, w * 0.44f,
+                    withAlpha(state.palette.tertiary, 62),
+                    Color.TRANSPARENT, Shader.TileMode.CLAMP
+                )
+            }
+            canvas.drawRect(cardRect, orb3)
+
+            // 2. Стеклянный градиент и диагональный блик
+            val glassOverlay = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 shader = LinearGradient(
                     0f, 0f, w, h,
                     intArrayOf(
-                        Color.argb(26, 255, 255, 255),
-                        Color.argb(120, 12, 16, 26),
-                        Color.argb(205, 8, 10, 16)
+                        Color.argb(24, 255, 255, 255),
+                        Color.argb(105, 13, 18, 30),
+                        Color.argb(198, 7, 9, 14)
                     ),
-                    floatArrayOf(0f, 0.45f, 1f),
+                    floatArrayOf(0f, 0.42f, 1f),
                     Shader.TileMode.CLAMP
                 )
             }
-            canvas.drawRect(0f, 0f, w, h, glassPaint)
+            canvas.drawRect(cardRect, glassOverlay)
 
-            // Тонкая рамка стекла внутри
+            // Внутренний контур стекла + верхний световой кант
             val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 style = Paint.Style.STROKE
-                strokeWidth = dp(1.2f)
+                strokeWidth = 1.15f * u
                 color = Color.argb(38, 255, 255, 255)
             }
-            canvas.drawRoundRect(RectF(1f, 1f, w - 1f, h - 1f), radius, radius, borderPaint)
+            canvas.drawRoundRect(
+                RectF(0.6f * u, 0.6f * u, w - 0.6f * u, h - 0.6f * u),
+                radius, radius, borderPaint
+            )
 
-            val padX = dp(16f)
-            val padY = dp(14f)
-            val splitX = w * 0.54f
-
-            // Пилюля дня недели
-            val pillRect = RectF(padX, padY, padX + dp(116f), padY + dp(22f))
-            val pillBg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.argb(24, 255, 255, 255)
+            val topSheen = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = LinearGradient(
+                    w * 0.08f, 0f, w * 0.92f, 0f,
+                    intArrayOf(Color.TRANSPARENT, Color.argb(72, 255, 255, 255), Color.TRANSPARENT),
+                    floatArrayOf(0f, 0.5f, 1f),
+                    Shader.TileMode.CLAMP
+                )
+                strokeWidth = 1.2f * u
             }
-            canvas.drawRoundRect(pillRect, dp(11f), dp(11f), pillBg)
+            canvas.drawLine(w * 0.08f, 0.9f * u, w * 0.92f, 0.9f * u, topSheen)
 
-            val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = if (state.isOnline) Color.parseColor("#34D399") else Color.parseColor("#FBBF24")
-            }
-            canvas.drawCircle(pillRect.left + dp(10f), pillRect.centerY(), dp(3.2f), dotPaint)
+            val padX = 15f * u
+            val padY = 13f * u
+            val splitX = w * 0.525f
+            val leftMaxW = (splitX - padX - 10f * u).coerceAtLeast(40f * u)
 
+            // 3. Пилюля дня недели (адаптивная ширина под текст)
             val dayPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = Color.parseColor("#E2E8F0")
-                textSize = dp(9.5f)
+                textSize = 8.8f * u
+                letterSpacing = 0.06f
                 typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
             }
-            canvas.drawText(state.dayLabel, pillRect.left + dp(18f), pillRect.centerY() + dp(3.2f), dayPaint)
+            val dayText = ellipsizeText(state.dayLabel, dayPaint, leftMaxW - 24f * u)
+            val pillH = 19f * u
+            val pillW = (dayPaint.measureText(dayText) + 25f * u).coerceAtMost(leftMaxW)
+            val pillRect = RectF(padX, padY, padX + pillW, padY + pillH)
 
-            // Строка пары и кабинета
+            val pillBg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb(20, 255, 255, 255)
+            }
+            val pillStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = 0.9f * u
+                color = Color.argb(32, 255, 255, 255)
+            }
+            canvas.drawRoundRect(pillRect, pillH / 2f, pillH / 2f, pillBg)
+            canvas.drawRoundRect(pillRect, pillH / 2f, pillH / 2f, pillStroke)
+
+            val dotColor = if (state.isOnline) Color.parseColor("#34D399") else Color.parseColor("#FBBF24")
+            val dotCx = pillRect.left + 9.5f * u
+            val dotCy = pillRect.centerY()
+            val dotGlow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = withAlpha(dotColor, 145)
+                maskFilter = BlurMaskFilter(3.5f * u, BlurMaskFilter.Blur.NORMAL)
+            }
+            canvas.drawCircle(dotCx, dotCy, 3.6f * u, dotGlow)
+            val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = dotColor }
+            canvas.drawCircle(dotCx, dotCy, 2.7f * u, dotPaint)
+
+            canvas.drawText(dayText, pillRect.left + 17f * u, baselineY(dotCy, dayPaint), dayPaint)
+
+            // 4. Мета-строка: ПАРА 2 (1/2) · каб. 6 · до 11:15
             val badgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = state.palette.primary
-                textSize = dp(11f)
+                textSize = 10.6f * u
                 typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
             }
-            val metaY = pillRect.bottom + dp(18f)
-            canvas.drawText(state.badgeText, padX, metaY, badgePaint)
-
-            val badgeWidth = badgePaint.measureText(state.badgeText)
             val subPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = Color.parseColor("#94A3B8")
-                textSize = dp(10.5f)
+                textSize = 10.4f * u
                 typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
             }
-            canvas.drawText(state.subText, padX + badgeWidth + dp(5f), metaY, subPaint)
+            val metaCenterY = pillRect.bottom + 13.5f * u
+            val badgeStr = ellipsizeText(state.badgeText, badgePaint, leftMaxW * 0.6f)
+            canvas.drawText(badgeStr, padX, baselineY(metaCenterY, badgePaint), badgePaint)
 
-            // Главный заголовок предмета
-            val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.WHITE
-                textSize = dp(23f)
-                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            if (state.subText.isNotBlank()) {
+                val badgeW = badgePaint.measureText(badgeStr)
+                val subX = padX + badgeW + 4.5f * u
+                val subAvail = (splitX - subX - 8f * u).coerceAtLeast(0f)
+                val subStr = ellipsizeText(state.subText, subPaint, subAvail)
+                canvas.drawText(subStr, subX, baselineY(metaCenterY, subPaint), subPaint)
             }
-            val titleY = metaY + dp(25f)
-            canvas.drawText(state.mainTitle, padX, titleY, titlePaint)
 
-            // Бейдж важной пометки (семестровая / зачёт / экзамен)
-            var bottomTopOffset = titleY + dp(10f)
+            // 5. Главный заголовок предмета (авто-подбор кегля, чтобы не вылезал)
+            val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = state.palette.titleColor
+                textSize = 21.5f * u
+                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                setShadowLayer(6f * u, 0f, 2f * u, Color.argb(125, 0, 0, 0))
+            }
+            while (titlePaint.textSize > 15f * u && titlePaint.measureText(state.mainTitle) > leftMaxW) {
+                titlePaint.textSize -= 0.8f * u
+            }
+            val titleStr = ellipsizeText(state.mainTitle, titlePaint, leftMaxW)
+            val titleCenterY = metaCenterY + 21f * u
+            canvas.drawText(titleStr, padX, baselineY(titleCenterY, titlePaint), titlePaint)
+
+            // 6. Янтарный бейдж важной пометки (семестровая / зачёт / экзамен)
             if (state.noteText.isNotBlank()) {
-                val noteLabel = "⚡ ${state.noteText.uppercase()}"
-                val noteTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                val notePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                     color = Color.parseColor("#FCD34D")
-                    textSize = dp(9.5f)
+                    textSize = 8.4f * u
+                    letterSpacing = 0.04f
                     typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
                 }
-                val nw = noteTextPaint.measureText(noteLabel) + dp(14f)
-                val nh = dp(18f)
-                val noteRect = RectF(padX, titleY + dp(6f), padX + nw, titleY + dp(6f) + nh)
+                val rawNote = "⚡ ${state.noteText.uppercase()}"
+                val noteStr = ellipsizeText(rawNote, notePaint, leftMaxW - 12f * u)
+                val noteH = 15.5f * u
+                val noteW = (notePaint.measureText(noteStr) + 12f * u).coerceAtMost(leftMaxW)
+                val noteTop = titleCenterY + 13f * u
+                val noteRect = RectF(padX, noteTop, padX + noteW, noteTop + noteH)
+
                 val noteBg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = Color.argb(46, 245, 158, 11)
+                    color = Color.argb(44, 245, 158, 11)
                 }
-                canvas.drawRoundRect(noteRect, dp(5f), dp(5f), noteBg)
-                canvas.drawText(noteLabel, noteRect.left + dp(7f), noteRect.centerY() + dp(3.2f), noteTextPaint)
-                bottomTopOffset = noteRect.bottom + dp(8f)
+                val noteBorder = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    style = Paint.Style.STROKE
+                    strokeWidth = 0.9f * u
+                    color = Color.argb(115, 251, 191, 36)
+                }
+                canvas.drawRoundRect(noteRect, 5f * u, 5f * u, noteBg)
+                canvas.drawRoundRect(noteRect, 5f * u, 5f * u, noteBorder)
+                canvas.drawText(noteStr, noteRect.left + 6f * u, baselineY(noteRect.centerY(), notePaint), notePaint)
             }
 
-            // Кольцо обратного отсчёта + блок «Далее»
-            val ringCenterX = padX + dp(24f)
-            val ringCenterY = maxOf(bottomTopOffset + dp(22f), h - padY - dp(22f))
-            val ringRadius = dp(20f)
+            // 7. Нижний блок: градиентное неоновое кольцо + «Далее»
+            val ringRadius = 20.5f * u
+            val ringCx = padX + ringRadius + 2f * u
+            val ringCy = h - padY - ringRadius - 1f * u
             val ringRect = RectF(
-                ringCenterX - ringRadius, ringCenterY - ringRadius,
-                ringCenterX + ringRadius, ringCenterY + ringRadius
+                ringCx - ringRadius, ringCy - ringRadius,
+                ringCx + ringRadius, ringCy + ringRadius
             )
 
             val ringBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 style = Paint.Style.STROKE
-                strokeWidth = dp(4.5f)
-                color = Color.argb(30, 255, 255, 255)
+                strokeWidth = 4.2f * u
+                color = Color.argb(28, 255, 255, 255)
             }
             canvas.drawArc(ringRect, 0f, 360f, false, ringBgPaint)
 
-            if (state.ringRatio != null && state.ringRatio > 0f) {
+            val ratio = state.ringRatio ?: 0f
+            if (ratio > 0f) {
+                val sweepAngle = 360f * ratio.coerceIn(0.02f, 1f)
+                val sweepMatrix = Matrix().apply { postRotate(-90f, ringCx, ringCy) }
+                val sweepShader = SweepGradient(
+                    ringCx, ringCy,
+                    intArrayOf(state.palette.primary, state.palette.secondary, state.palette.primary),
+                    floatArrayOf(0f, 0.55f, 1f)
+                ).apply { setLocalMatrix(sweepMatrix) }
+
+                val ringGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    style = Paint.Style.STROKE
+                    strokeWidth = 5.2f * u
+                    strokeCap = Paint.Cap.ROUND
+                    color = withAlpha(state.palette.primary, 115)
+                    maskFilter = BlurMaskFilter(4.5f * u, BlurMaskFilter.Blur.NORMAL)
+                }
+                canvas.drawArc(ringRect, -90f, sweepAngle, false, ringGlowPaint)
+
                 val ringFgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                     style = Paint.Style.STROKE
-                    strokeWidth = dp(4.5f)
+                    strokeWidth = 4.2f * u
                     strokeCap = Paint.Cap.ROUND
-                    color = state.palette.primary
+                    shader = sweepShader
                 }
-                canvas.drawArc(ringRect, -90f, 360f * state.ringRatio, false, ringFgPaint)
+                canvas.drawArc(ringRect, -90f, sweepAngle, false, ringFgPaint)
             }
 
+            val isTimeStr = state.ringText.length > 3
             val ringNumPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.WHITE
-                textSize = if (state.ringText.length > 3) dp(10.5f) else dp(13.5f)
+                color = Color.parseColor("#F8FAFC")
+                textSize = if (isTimeStr) 10.5f * u else 13.5f * u
                 typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
                 textAlign = Paint.Align.CENTER
             }
-            val unitOffset = if (state.ringUnit.isNotEmpty()) dp(4f) else 0f
-            canvas.drawText(state.ringText, ringCenterX, ringCenterY + dp(4.5f) - unitOffset, ringNumPaint)
-
             if (state.ringUnit.isNotEmpty()) {
+                canvas.drawText(state.ringText, ringCx, baselineY(ringCy - 4f * u, ringNumPaint), ringNumPaint)
                 val ringUnitPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                     color = Color.parseColor("#94A3B8")
-                    textSize = dp(7.5f)
+                    textSize = 6.8f * u
+                    letterSpacing = 0.05f
                     typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
                     textAlign = Paint.Align.CENTER
                 }
-                canvas.drawText(state.ringUnit, ringCenterX, ringCenterY + dp(13.5f), ringUnitPaint)
+                canvas.drawText(state.ringUnit, ringCx, baselineY(ringCy + 7.5f * u, ringUnitPaint), ringUnitPaint)
+            } else {
+                canvas.drawText(state.ringText, ringCx, baselineY(ringCy, ringNumPaint), ringNumPaint)
             }
 
-            val nextX = ringCenterX + ringRadius + dp(11f)
-            val nextLblPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            val nextX = ringCx + ringRadius + 10f * u
+            val nextMaxW = (splitX - nextX - 8f * u).coerceAtLeast(20f * u)
+
+            val nextLabelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = Color.parseColor("#94A3B8")
-                textSize = dp(10.5f)
+                textSize = 9.8f * u
+                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
             }
-            canvas.drawText(state.nextLabel, nextX, ringCenterY - dp(2f), nextLblPaint)
-
             val nextSubjPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = Color.parseColor("#F1F5F9")
-                textSize = dp(12.5f)
+                textSize = 11.8f * u
                 typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
             }
-            canvas.drawText(state.nextSubj, nextX, ringCenterY + dp(14f), nextSubjPaint)
+            canvas.drawText(
+                ellipsizeText(state.nextLabel, nextLabelPaint, nextMaxW),
+                nextX, baselineY(ringCy - 6.5f * u, nextLabelPaint), nextLabelPaint
+            )
+            canvas.drawText(
+                ellipsizeText(state.nextSubj, nextSubjPaint, nextMaxW),
+                nextX, baselineY(ringCy + 8f * u, nextSubjPaint), nextSubjPaint
+            )
 
-            // Вертикальный разделитель
-            val divPaint = Paint().apply {
+            // 8. Вертикальный разделитель
+            val divPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = Color.argb(24, 255, 255, 255)
-                strokeWidth = dp(1f)
+                strokeWidth = 1f * u
             }
-            canvas.drawLine(splitX, padY + dp(4f), splitX, h - padY - dp(4f), divPaint)
+            canvas.drawLine(splitX, padY + 2f * u, splitX, h - padY - 2f * u, divPaint)
 
-            // Правая колонка со списком пар
-            val listLeft = splitX + dp(11f)
+            // 9. Правая колонка со списком пар
+            val listLeft = splitX + 10f * u
             val listRight = w - padX
             val count = state.items.size.coerceAtLeast(1)
-            val gap = dp(5f)
+            val gap = (if (count > 5) 3.5f else 5f) * u
             val availH = h - padY * 2f - gap * (count - 1)
-            val rowH = (availH / count).coerceAtMost(dp(44f))
+            val rowH = (availH / count).coerceAtMost(31f * u)
+            val rowScale = (rowH / (29f * u)).coerceIn(0.75f, 1f)
             val totalListH = rowH * count + gap * (count - 1)
             var curY = (h - totalListH) / 2f
 
             for (item in state.items) {
                 val rowRect = RectF(listLeft, curY, listRight, curY + rowH)
+                val rowRadius = 8.5f * u
                 val isEmpty = !item.hasSubject()
                 val isActive = item.num == state.activePair
                 val isNext = item.num == state.nextPair
+                val isHighlight = isActive || isNext
                 val isPast = item.num in state.pastPairs
 
                 val alphaMul = when {
-                    isActive || isNext -> 1f
-                    isEmpty -> 0.35f
-                    isPast -> 0.45f
-                    else -> 0.85f
+                    isHighlight -> 1f
+                    isEmpty -> 0.34f
+                    isPast -> 0.42f
+                    else -> 0.90f
                 }
 
+                // Фон строки
                 val rowBg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = if (isActive || isNext) {
-                        Color.argb(52, Color.red(state.palette.primary), Color.green(state.palette.primary), Color.blue(state.palette.primary))
+                    color = if (isHighlight) {
+                        withAlpha(state.palette.primary, 46)
                     } else {
-                        Color.argb((12 * alphaMul).toInt().coerceIn(4, 255), 255, 255, 255)
+                        Color.argb((12 * alphaMul).toInt().coerceIn(5, 255), 255, 255, 255)
                     }
                 }
-                canvas.drawRoundRect(rowRect, dp(9f), dp(9f), rowBg)
+                canvas.drawRoundRect(rowRect, rowRadius, rowRadius, rowBg)
 
-                if (isActive || isNext) {
-                    val rowBorder = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                        style = Paint.Style.STROKE
-                        strokeWidth = dp(1.2f)
-                        color = Color.argb(120, Color.red(state.palette.primary), Color.green(state.palette.primary), Color.blue(state.palette.primary))
+                // Рамка строки
+                val rowBorder = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    style = Paint.Style.STROKE
+                    strokeWidth = if (isHighlight) 1.05f * u else 0.8f * u
+                    color = if (isHighlight) {
+                        withAlpha(state.palette.primary, 118)
+                    } else {
+                        Color.argb((18 * alphaMul).toInt().coerceIn(6, 255), 255, 255, 255)
                     }
-                    canvas.drawRoundRect(rowRect, dp(9f), dp(9f), rowBorder)
+                }
+                canvas.drawRoundRect(rowRect, rowRadius, rowRadius, rowBorder)
+
+                // Левая светящаяся полоска для текущей / следующей пары
+                if (isHighlight) {
+                    val barRect = RectF(
+                        rowRect.left + 0.5f * u,
+                        rowRect.top + rowH * 0.2f,
+                        rowRect.left + 3.2f * u,
+                        rowRect.bottom - rowH * 0.2f
+                    )
+                    val barGlow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = withAlpha(state.palette.primary, 150)
+                        maskFilter = BlurMaskFilter(3.5f * u, BlurMaskFilter.Blur.NORMAL)
+                    }
+                    canvas.drawRoundRect(barRect, 2f * u, 2f * u, barGlow)
+                    val barPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = state.palette.primary
+                    }
+                    canvas.drawRoundRect(barRect, 2f * u, 2f * u, barPaint)
                 }
 
+                // Номер пары
                 val numPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = if (isActive || isNext) state.palette.primary else Color.argb((150 * alphaMul).toInt().coerceIn(30, 255), 148, 163, 184)
-                    textSize = dp(10.5f)
+                    color = if (isHighlight) {
+                        state.palette.primary
+                    } else {
+                        Color.argb((155 * alphaMul).toInt().coerceIn(45, 255), 148, 163, 184)
+                    }
+                    textSize = 9.5f * u * rowScale
                     typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
                 }
-                canvas.drawText(item.num.toString(), rowRect.left + dp(8f), rowRect.centerY() + dp(3.5f), numPaint)
+                canvas.drawText(
+                    item.num.toString(),
+                    rowRect.left + 7.5f * u,
+                    baselineY(rowRect.centerY(), numPaint),
+                    numPaint
+                )
 
-                val subjPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = if (isActive || isNext) Color.WHITE else Color.argb((220 * alphaMul).toInt().coerceIn(50, 255), 203, 213, 225)
-                    textSize = dp(11.5f)
-                    typeface = Typeface.create(Typeface.SANS_SERIF, if (isActive || isNext) Typeface.BOLD else Typeface.NORMAL)
-                }
-                canvas.drawText(item.shortSubject(), rowRect.left + dp(22f), rowRect.centerY() + dp(4f), subjPaint)
-
-                if (!isEmpty && item.room.isNotBlank()) {
-                    val roomPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                        color = if (isActive || isNext) Color.WHITE else Color.argb((190 * alphaMul).toInt().coerceIn(40, 255), 203, 213, 225)
-                        textSize = dp(10f)
-                        typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-                        textAlign = Paint.Align.RIGHT
+                // Правые бейджи: кабинет + короткая пометка (рисуем справа налево)
+                var rightEdge = rowRect.right - 5.5f * u
+                if (!isEmpty) {
+                    if (item.room.isNotBlank()) {
+                        val roomPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            color = if (isHighlight) Color.WHITE else Color.argb((210 * alphaMul).toInt().coerceIn(60, 255), 203, 213, 225)
+                            textSize = 8.8f * u * rowScale
+                            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                            textAlign = Paint.Align.CENTER
+                        }
+                        val roomTextW = roomPaint.measureText(item.room)
+                        val tagW = (roomTextW + 9f * u).coerceAtLeast(18f * u)
+                        val tagH = (15.5f * u * rowScale).coerceAtMost(rowH - 6f * u)
+                        val tagRect = RectF(
+                            rightEdge - tagW,
+                            rowRect.centerY() - tagH / 2f,
+                            rightEdge,
+                            rowRect.centerY() + tagH / 2f
+                        )
+                        val tagBg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            color = if (isHighlight) {
+                                Color.argb(44, 255, 255, 255)
+                            } else {
+                                Color.argb((20 * alphaMul).toInt().coerceIn(7, 255), 255, 255, 255)
+                            }
+                        }
+                        canvas.drawRoundRect(tagRect, 4.5f * u, 4.5f * u, tagBg)
+                        canvas.drawText(item.room, tagRect.centerX(), baselineY(tagRect.centerY(), roomPaint), roomPaint)
+                        rightEdge = tagRect.left - 3.5f * u
                     }
-                    canvas.drawText(item.room, rowRect.right - dp(8f), rowRect.centerY() + dp(3.5f), roomPaint)
+
+                    val sNote = item.shortNote()
+                    if (sNote.isNotBlank()) {
+                        val noteTagPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            color = Color.argb((255 * alphaMul).toInt().coerceIn(85, 255), 252, 211, 77)
+                            textSize = 7.6f * u * rowScale
+                            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                            textAlign = Paint.Align.CENTER
+                        }
+                        val noteLabel = sNote.uppercase()
+                        val tagW = noteTagPaint.measureText(noteLabel) + 7.5f * u
+                        val tagH = (14.5f * u * rowScale).coerceAtMost(rowH - 6f * u)
+                        val tagRect = RectF(
+                            rightEdge - tagW,
+                            rowRect.centerY() - tagH / 2f,
+                            rightEdge,
+                            rowRect.centerY() + tagH / 2f
+                        )
+                        val tagBg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            color = Color.argb((54 * alphaMul).toInt().coerceIn(18, 255), 245, 158, 11)
+                        }
+                        canvas.drawRoundRect(tagRect, 4f * u, 4f * u, tagBg)
+                        canvas.drawText(noteLabel, tagRect.centerX(), baselineY(tagRect.centerY(), noteTagPaint), noteTagPaint)
+                        rightEdge = tagRect.left - 3.5f * u
+                    }
                 }
+
+                // Название предмета строго в оставшемся свободном месте
+                val subjPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = if (isHighlight) {
+                        Color.WHITE
+                    } else {
+                        Color.argb((225 * alphaMul).toInt().coerceIn(60, 255), 203, 213, 225)
+                    }
+                    textSize = 10.6f * u * rowScale
+                    typeface = Typeface.create(Typeface.SANS_SERIF, if (isHighlight) Typeface.BOLD else Typeface.NORMAL)
+                }
+                val nameX = rowRect.left + 19f * u
+                val nameMaxW = (rightEdge - nameX - 3f * u).coerceAtLeast(0f)
+                val nameText = ellipsizeText(if (isEmpty) "—" else item.shortSubject(), subjPaint, nameMaxW)
+                canvas.drawText(nameText, nameX, baselineY(rowRect.centerY(), subjPaint), subjPaint)
 
                 curY += rowH + gap
             }
