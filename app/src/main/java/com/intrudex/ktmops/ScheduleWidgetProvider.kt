@@ -101,24 +101,40 @@ class ScheduleWidgetProvider : AppWidgetProvider() {
         fun fetchRemoteAsync(context: Context, onComplete: (() -> Unit)? = null) {
             thread {
                 val cfg = ThemePrefs.load(context)
-                try {
-                    val conn = (URL("${cfg.jsonUrl}?t=${System.currentTimeMillis()}").openConnection() as HttpURLConnection).apply {
-                        connectTimeout = 6000
-                        readTimeout = 6000
-                        setRequestProperty("Cache-Control", "no-cache")
-                    }
-                    if (conn.responseCode == 200) {
-                        val body = conn.inputStream.bufferedReader().use { it.readText() }
-                        if (body.contains("\"days\"")) {
-                            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
-                                .putString(KEY_JSON, body)
-                                .putBoolean(KEY_ONLINE, true)
-                                .apply()
-                            renderAllForContext(context)
+                val urls = listOf(cfg.jsonUrl, ScheduleEngine.DEFAULT_JSON_URL, ScheduleEngine.FALLBACK_JSON_URL).distinct()
+                var fetchedBody: String? = null
+
+                for (u in urls) {
+                    if (!u.startsWith("http")) continue
+                    try {
+                        val sep = if (u.contains("?")) "&" else "?"
+                        val conn = (URL("$u${sep}t=${System.currentTimeMillis()}").openConnection() as HttpURLConnection).apply {
+                            connectTimeout = 6000
+                            readTimeout = 6000
+                            setRequestProperty("Cache-Control", "no-cache")
                         }
+                        if (conn.responseCode == 200) {
+                            val body = conn.inputStream.bufferedReader().use { it.readText() }
+                            if (body.contains("\"days\"")) {
+                                fetchedBody = body
+                                conn.disconnect()
+                                break
+                            }
+                        }
+                        conn.disconnect()
+                    } catch (_: Exception) {
                     }
-                    conn.disconnect()
-                } catch (_: Exception) {
+                }
+
+                if (fetchedBody != null) {
+                    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+                        .putString(KEY_JSON, fetchedBody)
+                        .putBoolean(KEY_ONLINE, true)
+                        .apply()
+                    val parsed = ScheduleEngine.parseSchedule(fetchedBody)
+                    AlertsManager.checkAndNotifyChanges(context, parsed)
+                    renderAllForContext(context)
+                } else {
                     context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
                         .putBoolean(KEY_ONLINE, false)
                         .apply()
@@ -154,6 +170,9 @@ class ScheduleWidgetProvider : AppWidgetProvider() {
             val uiState = currentUiState(context)
             val config = ThemePrefs.load(context)
             val isLandscape = context.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+
+            AlertsManager.checkBellReminder(context, uiState)
+            BackendClient.sendAnalyticsPing(context, "android_widget")
 
             for (id in ids) {
                 val opts = mgr.getAppWidgetOptions(id)
@@ -395,7 +414,6 @@ class ScheduleWidgetProvider : AppWidgetProvider() {
             canvas.save()
             canvas.clipPath(clipPath)
 
-            // 1. Фон виджета: 4 режима (Однотонный / Перелив / Градиент / Фото)
             val bgAlphaInt = ((config.widgetBgAlpha / 100f) * 255f).toInt().coerceIn(0, 255)
             val intensity = (config.auroraIntensity / 100f).coerceIn(0.15f, 1f)
 
@@ -450,7 +468,6 @@ class ScheduleWidgetProvider : AppWidgetProvider() {
                     }
                     canvas.drawRect(cardRect, orb3)
 
-                    // Лёгкий диагональный стеклянный блик поверх перелива
                     if (!isLightUi && bgAlphaInt > 40) {
                         val sheen = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                             shader = LinearGradient(
@@ -500,10 +517,8 @@ class ScheduleWidgetProvider : AppWidgetProvider() {
                 }
             }
 
-            // 2. Декоративные частицы на фоне виджета
             drawWidgetParticles(canvas, w, h, u, config, baseColors, isLightUi)
 
-            // 3. Рамка по периметру
             if (config.showBorder && config.borderWidthDp > 0) {
                 val strokeW = (config.borderWidthDp * 0.95f * u).coerceAtLeast(0.8f * u)
                 val strokeColor = when {
@@ -532,7 +547,6 @@ class ScheduleWidgetProvider : AppWidgetProvider() {
             val splitX = w * 0.52f
             val leftMaxW = (splitX - padX - 10f * u).coerceAtLeast(40f * u)
 
-            // 4. Верхняя строка: индикатор онлайн + день недели
             val dotColor = if (state.isOnline) baseColors.success else baseColors.warning
             val topCenterY = padY + 6.5f * u
             canvas.drawCircle(padX + 3f * u, topCenterY, 2.7f * u, Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -549,7 +563,6 @@ class ScheduleWidgetProvider : AppWidgetProvider() {
             val dayStr = ellipsizeText(state.dayLabel + daySuffix, dayPaint, leftMaxW - 11f * u)
             canvas.drawText(dayStr, padX + 9.5f * u, baselineY(topCenterY, dayPaint), dayPaint)
 
-            // 5. Мета-строка пары и кабинета
             val badgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = activeAccent
                 textSize = 9.7f * u * fs
@@ -576,7 +589,6 @@ class ScheduleWidgetProvider : AppWidgetProvider() {
                 canvas.drawText(ellipsizeText(metaSub, subPaint, subAvail), subX, baselineY(metaCenterY, subPaint), subPaint)
             }
 
-            // 6. Крупный заголовок предмета
             val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = textPrimary
                 textSize = 21f * u * fs
@@ -593,7 +605,6 @@ class ScheduleWidgetProvider : AppWidgetProvider() {
             val titleCenterY = metaCenterY + 19.5f * u
             canvas.drawText(titleStr, padX, baselineY(titleCenterY, titlePaint), titlePaint)
 
-            // 7. Тег важной пометки (семестровая / зачёт / экзамен)
             if (config.showNotes && state.noteText.isNotBlank()) {
                 val notePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                     color = baseColors.warning
@@ -614,7 +625,6 @@ class ScheduleWidgetProvider : AppWidgetProvider() {
                 canvas.drawText(noteStr, noteRect.left + 5f * u, baselineY(noteRect.centerY(), notePaint), notePaint)
             }
 
-            // 8. Нижний блок таймера — 4 стиля (Полоса / Кольцо / Капсула / Текст)
             val bottomLimitY = h - bottomPad
             val trackBgColor = when {
                 hasPhoto -> Color.argb(52, 255, 255, 255)
@@ -811,7 +821,6 @@ class ScheduleWidgetProvider : AppWidgetProvider() {
                 }
             }
 
-            // 9. Вертикальный мягкий разделитель
             val divPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 strokeWidth = 0.9f * u
                 val midColor = if (hasPhoto || config.widgetBgMode == BgMode.AURORA) {
@@ -828,14 +837,18 @@ class ScheduleWidgetProvider : AppWidgetProvider() {
             }
             canvas.drawLine(splitX, padY, splitX, h - bottomPad, divPaint)
 
-            // 10. Правая колонка со списком пар (строго ОДНА подсвеченная)
+            // Правая колонка с адаптацией под 4 / 5 / 6-7 пар
             val listLeft = splitX + 9f * u
             val listRight = w - padX
             val count = state.items.size.coerceAtLeast(1)
-            val gap = (if (count > 5) 3.0f else 4.6f) * u * densityMul
+            val gap = (when {
+                count >= 6 -> 2.2f
+                count == 5 -> 3.2f
+                else -> 4.6f
+            }) * u * densityMul
             val availH = h - padY - bottomPad - gap * (count - 1)
             val rowH = (availH / count).coerceAtMost(31f * u)
-            val rowScale = (rowH / (29.5f * u)).coerceIn(0.74f, 1f)
+            val rowScale = (rowH / (29.5f * u)).coerceIn(0.64f, 1f)
             val totalListH = rowH * count + gap * (count - 1)
             var curY = padY + (h - padY - bottomPad - totalListH) / 2f
 
@@ -855,7 +868,6 @@ class ScheduleWidgetProvider : AppWidgetProvider() {
                     else -> 0.94f
                 }
 
-                // Фон строки
                 val rowBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                     if (isHighlight) {
                         shader = LinearGradient(
@@ -895,7 +907,6 @@ class ScheduleWidgetProvider : AppWidgetProvider() {
                     })
                 }
 
-                // Номер пары
                 val numPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                     color = when {
                         isHighlight -> activeAccent
@@ -909,7 +920,6 @@ class ScheduleWidgetProvider : AppWidgetProvider() {
                 val numLabel = if (isPast) "✓" else item.num.toString()
                 canvas.drawText(numLabel, rowRect.left + 8f * u, baselineY(rowRect.centerY(), numPaint), numPaint)
 
-                // Правые бейджи: кабинет и пометка
                 var rightEdge = rowRect.right - 5.5f * u
                 if (!isEmpty) {
                     if (config.showRooms && item.room.isNotBlank()) {
@@ -921,7 +931,7 @@ class ScheduleWidgetProvider : AppWidgetProvider() {
                             fontFeatureSettings = "tnum"
                         }
                         val tagW = (roomPaint.measureText(item.room) + 8.5f * u).coerceAtLeast(17f * u)
-                        val tagH = (15f * u * rowScale).coerceAtMost(rowH - 6f * u)
+                        val tagH = (15f * u * rowScale).coerceAtMost(rowH - 4f * u)
                         val tagRect = RectF(rightEdge - tagW, rowRect.centerY() - tagH / 2f, rightEdge, rowRect.centerY() + tagH / 2f)
                         val tagBg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                             color = when {
@@ -945,7 +955,7 @@ class ScheduleWidgetProvider : AppWidgetProvider() {
                         }
                         val noteLabel = sNote.uppercase()
                         val tagW = noteTagPaint.measureText(noteLabel) + 7f * u
-                        val tagH = (14f * u * rowScale).coerceAtMost(rowH - 6f * u)
+                        val tagH = (14f * u * rowScale).coerceAtMost(rowH - 4f * u)
                         val tagRect = RectF(rightEdge - tagW, rowRect.centerY() - tagH / 2f, rightEdge, rowRect.centerY() + tagH / 2f)
                         val tagBg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                             color = ThemePrefs.withAlpha(baseColors.warning, (48 * alphaMul).toInt().coerceIn(14, 255))
@@ -956,7 +966,6 @@ class ScheduleWidgetProvider : AppWidgetProvider() {
                     }
                 }
 
-                // Название предмета
                 val subjPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                     color = if (isHighlight) {
                         textPrimary
@@ -974,7 +983,6 @@ class ScheduleWidgetProvider : AppWidgetProvider() {
                 curY += rowH + gap
             }
 
-            // 11. Снежные сугробы и гирлянда поверх виджета (если включены)
             if (config.snowCapsWidget) {
                 SnowDrawer.drawSnowCap(canvas, cardRect, radius, u * 0.95f, seed = 7)
             }
