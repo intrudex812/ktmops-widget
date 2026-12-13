@@ -395,11 +395,9 @@ class ScheduleWidgetProvider : AppWidgetProvider() {
             } else {
                 baseColors.accent
             }
-            val activeAccent = if (state.mode == "break" || state.mode == "before") {
-                baseColors.success
-            } else {
-                accent
-            }
+            // Всегда используем выбранный пользователем акцент
+            val activeAccent = accent
+
             val auroraC1 = ThemePrefs.parseColorSafe(config.auroraColor1, activeAccent)
             val auroraC2 = ThemePrefs.parseColorSafe(config.auroraColor2, baseColors.accent)
             val auroraC3 = ThemePrefs.parseColorSafe(config.auroraColor3, baseColors.warning)
@@ -837,7 +835,6 @@ class ScheduleWidgetProvider : AppWidgetProvider() {
             }
             canvas.drawLine(splitX, padY, splitX, h - bottomPad, divPaint)
 
-            // Правая колонка с адаптацией под 4 / 5 / 6-7 пар
             val listLeft = splitX + 9f * u
             val listRight = w - padX
             val count = state.items.size.coerceAtLeast(1)
