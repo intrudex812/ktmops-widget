@@ -202,7 +202,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val shownWeek = mergedSchedule.forWeek(selectedWeekKey)
-        val activeAccent = if (ui.mode == "break" || ui.mode == "before") colors.success else colors.accent
+        val activeAccent = colors.accent
         val hasPhoto = ThemePrefs.hasFile(this, ThemePrefs.FILE_SCHEDULE_PHOTO)
 
         contentHost.removeAllViews()
@@ -701,7 +701,7 @@ class MainActivity : AppCompatActivity() {
         val fs = config.appFontScale
 
         val ui = lastUiState ?: ScheduleWidgetProvider.currentUiState(this)
-        val activeAccent = if (ui.mode == "break" || ui.mode == "before") colors.success else colors.accent
+        val activeAccent = colors.accent
         val todayKey = ScheduleEngine.todayKey()
         val dayKey = selectedDayKey ?: "mon"
         val shownWeek = mergedSchedule.forWeek(selectedWeekKey)
@@ -1039,7 +1039,6 @@ class MainActivity : AppCompatActivity() {
             setPadding(0, dp(4f), 0, dp(10f))
         })
 
-        // Блок ДЗ
         box.addView(TextView(this).apply {
             text = "ДОМАШНЕЕ ЗАДАНИЕ / ЗАМЕТКА"
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
@@ -1060,7 +1059,6 @@ class MainActivity : AppCompatActivity() {
         }
         box.addView(hwDoneCheck)
 
-        // Подробное время и кабинет
         box.addView(TextView(this).apply {
             val roomLine = if (item.room.isNotBlank()) "\nКабинет: ${item.room}" else ""
             val noteLine = if (item.note.isNotBlank()) "\nПометка: ${item.note}" else ""
@@ -1071,7 +1069,6 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(2f), dp(6f), dp(2f), dp(12f))
         })
 
-        // Поля редактирования пары / ФИО
         box.addView(TextView(this).apply {
             text = "РЕДАКТИРОВАТЬ ПАРУ / ФИО"
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
