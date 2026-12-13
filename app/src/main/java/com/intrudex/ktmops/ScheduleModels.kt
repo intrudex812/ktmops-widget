@@ -71,10 +71,32 @@ data class LessonItem(
     }
 }
 
+data class WeekArchiveEntry(
+    val weekKey: String,
+    val period: String,
+    val days: Map<String, List<LessonItem>>,
+    val changes: List<String> = emptyList()
+)
+
+data class HomeworkItem(
+    val text: String,
+    val done: Boolean = false
+)
+
 data class ScheduleData(
     val period: String = "",
-    val days: Map<String, List<LessonItem>> = emptyMap()
-)
+    val days: Map<String, List<LessonItem>> = emptyMap(),
+    val activeWeek: String = "",
+    val updatedAt: String = "",
+    val changes: List<String> = emptyList(),
+    val weeks: Map<String, WeekArchiveEntry> = emptyMap()
+) {
+    fun forWeek(weekKey: String?): ScheduleData {
+        if (weekKey.isNullOrBlank() || weekKey == activeWeek) return this
+        val entry = weeks[weekKey] ?: return this
+        return copy(period = entry.period, days = entry.days, changes = entry.changes)
+    }
+}
 
 data class BellSlot(
     val pair: Int,
@@ -121,7 +143,6 @@ data class WidgetUiState(
     val dayStartEnd: String,
     val activeLessonsCount: Int
 ) {
-    // Гарантирует подсветку строго одной пары
     val highlightedPair: Int?
         get() = activePair ?: nextPair
 }
@@ -138,6 +159,7 @@ object ScheduleOverrides {
     private const val PREFS_NAME = "ktmops_schedule_overrides_v1"
     private const val KEY_DAY_OVERRIDES = "day_overrides_json"
     private const val KEY_TEACHER_MAP = "subject_teachers_json"
+    private const val KEY_HOMEWORK = "homework_map_json"
 
     fun loadDayOverrides(context: Context): MutableMap<String, MutableMap<Int, LessonItem>> {
         val result = mutableMapOf<String, MutableMap<Int, LessonItem>>()
@@ -280,13 +302,43 @@ object ScheduleOverrides {
         return ""
     }
 
+    private fun hwKey(weekKey: String, dayKey: String, pairNum: Int): String {
+        val wk = weekKey.ifBlank { "cur" }
+        return "${wk}_${dayKey}_${pairNum}"
+    }
+
+    fun getHomework(context: Context, weekKey: String, dayKey: String, pairNum: Int): HomeworkItem? {
+        val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_HOMEWORK, null) ?: return null
+        return try {
+            val obj = JSONObject(raw).optJSONObject(hwKey(weekKey, dayKey, pairNum)) ?: return null
+            val txt = obj.optString("text", "").trim()
+            if (txt.isEmpty()) null else HomeworkItem(txt, obj.optBoolean("done", false))
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun saveHomework(context: Context, weekKey: String, dayKey: String, pairNum: Int, item: HomeworkItem?) {
+        val sp = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val root = try { JSONObject(sp.getString(KEY_HOMEWORK, "{}") ?: "{}") } catch (_: Exception) { JSONObject() }
+        val k = hwKey(weekKey, dayKey, pairNum)
+        if (item == null || item.text.isBlank()) {
+            root.remove(k)
+        } else {
+            root.put(k, JSONObject().put("text", item.text.trim()).put("done", item.done))
+        }
+        sp.edit().putString(KEY_HOMEWORK, root.toString()).apply()
+    }
+
     private fun normalizeSubjectKey(subject: String): String {
         return subject.trim().lowercase().replace(Regex("[^а-яёa-z0-9]+"), " ").trim()
     }
 }
 
 object ScheduleEngine {
-    const val DEFAULT_JSON_URL = "https://intrudex812.github.io/raspisanie/schedule.json"
+    const val DEFAULT_JSON_URL = "https://raw.githubusercontent.com/intrudex812/raspisanie/main/schedule.json"
+    const val FALLBACK_JSON_URL = "https://intrudex812.github.io/raspisanie/schedule.json"
 
     val bellSlots = listOf(
         BellSlot(1, 1, 9 * 60, 9 * 60 + 40, "09:00", "09:40"),
@@ -302,7 +354,6 @@ object ScheduleEngine {
         BellSlot(7, 0, 18 * 60 + 30, 19 * 60 + 50, "18:30", "19:50")
     )
 
-    // Полное расписание звонков со всеми переменами
     val fullBellDisplayRows = listOf(
         BellDisplayRow("1 пара", "09:00–09:40  /  09:45–10:25", "5 мин внутри пары", isBreak = false),
         BellDisplayRow("Перемена", "10:25–10:35", "10 мин", isBreak = true),
@@ -364,35 +415,70 @@ object ScheduleEngine {
         }
     }
 
+    private fun parseDaysObject(daysObj: JSONObject?): Map<String, List<LessonItem>> {
+        val result = mutableMapOf<String, List<LessonItem>>()
+        if (daysObj == null) return result
+        for (key in dayKeys) {
+            val arr = daysObj.optJSONArray(key) ?: continue
+            val list = mutableListOf<LessonItem>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                list.add(
+                    LessonItem(
+                        num = obj.optInt("num", i + 1),
+                        subject = obj.optString("subject", "—"),
+                        room = obj.optString("room", ""),
+                        note = obj.optString("note", ""),
+                        teacher = obj.optString("teacher", ""),
+                        isOverridden = false
+                    )
+                )
+            }
+            result[key] = list.sortedBy { it.num }
+        }
+        return result
+    }
+
+    private fun parseStringArray(arr: JSONArray?): List<String> {
+        if (arr == null) return emptyList()
+        return (0 until arr.length()).mapNotNull { arr.optString(it).takeIf { s -> s.isNotBlank() } }
+    }
+
     fun parseSchedule(rawJson: String?): ScheduleData {
         if (rawJson.isNullOrBlank()) return ScheduleData()
-        val result = mutableMapOf<String, List<LessonItem>>()
-        var period = ""
-        try {
+        return try {
             val root = JSONObject(rawJson)
-            period = root.optString("period", "")
-            val daysObj = root.optJSONObject("days") ?: return ScheduleData(period, result)
-            for (key in dayKeys) {
-                val arr = daysObj.optJSONArray(key) ?: continue
-                val list = mutableListOf<LessonItem>()
-                for (i in 0 until arr.length()) {
-                    val obj = arr.optJSONObject(i) ?: continue
-                    list.add(
-                        LessonItem(
-                            num = obj.optInt("num", i + 1),
-                            subject = obj.optString("subject", "—"),
-                            room = obj.optString("room", ""),
-                            note = obj.optString("note", ""),
-                            teacher = obj.optString("teacher", ""),
-                            isOverridden = false
-                        )
+            val period = root.optString("period", "")
+            val activeWeek = root.optString("active_week", "")
+            val updatedAt = root.optString("updated_at", "")
+            val changes = parseStringArray(root.optJSONArray("changes"))
+            val days = parseDaysObject(root.optJSONObject("days"))
+
+            val weeksMap = linkedMapOf<String, WeekArchiveEntry>()
+            val weeksObj = root.optJSONObject("weeks")
+            if (weeksObj != null) {
+                val sortedKeys = weeksObj.keys().asSequence().toList().sorted()
+                for (k in sortedKeys) {
+                    val wObj = weeksObj.optJSONObject(k) ?: continue
+                    weeksMap[k] = WeekArchiveEntry(
+                        weekKey = k,
+                        period = wObj.optString("period", k),
+                        days = parseDaysObject(wObj.optJSONObject("days")),
+                        changes = parseStringArray(wObj.optJSONArray("changes"))
                     )
                 }
-                result[key] = list.sortedBy { it.num }
             }
+            ScheduleData(
+                period = period,
+                days = days,
+                activeWeek = activeWeek,
+                updatedAt = updatedAt,
+                changes = changes,
+                weeks = weeksMap
+            )
         } catch (_: Exception) {
+            ScheduleData()
         }
-        return ScheduleData(period = period, days = result)
     }
 
     fun mergeWithOverrides(context: Context, base: ScheduleData): ScheduleData {
@@ -420,13 +506,14 @@ object ScheduleEngine {
             }
             mergedDays[key] = enriched
         }
-        return ScheduleData(period = base.period, days = mergedDays)
+        return base.copy(days = mergedDays)
     }
 
     fun dayItemsForKey(daysMap: Map<String, List<LessonItem>>, dayKey: String): List<LessonItem> {
         val raw = daysMap[dayKey].orEmpty()
         val byNum = raw.associateBy { it.num }
-        val maxP = maxOf(4, raw.maxOfOrNull { it.num } ?: 4)
+        val maxActive = raw.filter { it.hasSubject() }.maxOfOrNull { it.num } ?: 4
+        val maxP = maxOf(4, minOf(7, maxActive))
         return (1..maxP).map { p -> byNum[p] ?: LessonItem(p, "—", "", "") }
     }
 
@@ -859,13 +946,11 @@ object SchedulePhotoOcr {
             var pairNum: Int? = null
             var content = line
 
-            // Номер пары в начале строки: "1.", "1)", "1 пара", "1 -"
             val numMatch = Regex("^([1-7])\\s*(?:пара|п\\.?|[.)\\-–:])\\s*(.+)$", RegexOption.IGNORE_CASE).find(line)
             if (numMatch != null) {
                 pairNum = numMatch.groupValues[1].toIntOrNull()
                 content = numMatch.groupValues[2].trim()
             } else {
-                // По времени начала пары
                 when {
                     Regex("0?9[:.]00").containsMatchIn(line) -> pairNum = 1
                     Regex("10[:.]35").containsMatchIn(line) -> pairNum = 2
@@ -880,7 +965,6 @@ object SchedulePhotoOcr {
                 }
             }
 
-            // Если номер не найден, пробуем найти известный предмет
             val matchedKnown = knownSubjects.firstOrNull { subj ->
                 low.contains(subj.lowercase().take(6))
             }
@@ -889,13 +973,11 @@ object SchedulePhotoOcr {
             }
             if (pairNum == null || pairNum !in 1..7) continue
 
-            // Проверка на отмену / отсутствие пары
             if (Regex("^(—|-|нет|отмен|пусто)", RegexOption.IGNORE_CASE).containsMatchIn(content)) {
                 byPair[pairNum] = LessonItem(pairNum, "—", "", "", "", isOverridden = true)
                 continue
             }
 
-            // Извлекаем пометки
             val notes = mutableListOf<String>()
             for ((rx, label) in noteKeywords) {
                 if (rx.containsMatchIn(content) && label !in notes) {
@@ -904,7 +986,6 @@ object SchedulePhotoOcr {
                 }
             }
 
-            // Извлекаем ФИО в скобках или формате "Фамилия И.О."
             var teacher = ""
             val parenMatch = Regex("\\(([^)]{3,40})\\)").find(content)
             if (parenMatch != null) {
@@ -918,7 +999,6 @@ object SchedulePhotoOcr {
                 }
             }
 
-            // Извлекаем кабинет
             var room = ""
             val roomExplicit = Regex("(?:каб\\.?|к\\.|ауд\\.?)\\s*(\\d{1,3}[а-яa-z]?|с\\.?з\\.?)", RegexOption.IGNORE_CASE).find(content)
             if (roomExplicit != null) {
