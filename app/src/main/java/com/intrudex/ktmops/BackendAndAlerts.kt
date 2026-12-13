@@ -1,4 +1,4 @@
-package com.ktmops.widget
+package com.intrudex.ktmops
 
 import android.Manifest
 import android.app.NotificationChannel
@@ -61,30 +61,28 @@ object BackendClient {
         }
     }
 
-    // === АНОНИМНЫЙ ПИНГ АНАЛИТИКИ (НЕ ЧАЩЕ 1 РАЗА В 2 ЧАСА) ===
     fun sendAnalyticsPing(context: Context, platformTag: String = "android_app") {
-        val prefs = ThemePrefs(context)
         val now = System.currentTimeMillis()
-        if (now - prefs.lastPingMs < 2 * 60 * 60 * 1000L) return
-        prefs.lastPingMs = now
+        if (now - ThemePrefs.getLastPingMs(context) < 2 * 60 * 60 * 1000L) return
+        ThemePrefs.setLastPingMs(context, now)
 
+        val cfg = ThemePrefs.load(context)
         val qs = listOf(
-            "id=${enc(prefs.getInstallId())}",
+            "id=${enc(ThemePrefs.getInstallId(context))}",
             "platform=${enc(platformTag)}",
-            "theme=${enc(prefs.themeId)}",
-            "accent=${enc(prefs.accentHex)}",
-            "bgMode=${enc(prefs.bgMode)}",
-            "particles=${enc(prefs.particles)}",
-            "font=${enc(prefs.fontId)}",
-            "snowCaps=${prefs.snowCaps}",
-            "garland=${prefs.garland}",
+            "theme=${enc(cfg.theme.name.lowercase())}",
+            "accent=${enc(cfg.accentHex)}",
+            "bgMode=${enc(cfg.appBgMode.name.lowercase())}",
+            "particles=${enc(cfg.particleMode.name.lowercase())}",
+            "font=${enc(cfg.font.name.lowercase())}",
+            "snowCaps=${cfg.snowCapsApp}",
+            "garland=${cfg.garlandEnabled}",
             "version=2.0"
         ).joinToString("&")
 
         io.execute { httpGet("$ANALYTICS_URL?$qs") }
     }
 
-    // === ОБЩИЙ ЧАТ ===
     fun fetchChat(onResult: (List<ChatMessage>?) -> Unit) {
         io.execute {
             val raw = httpGet("$ANALYTICS_URL?action=chat&t=${System.currentTimeMillis()}")
@@ -118,9 +116,8 @@ object BackendClient {
     }
 
     fun sendChatMessage(context: Context, text: String, onDone: (Boolean) -> Unit) {
-        val prefs = ThemePrefs(context)
-        val nick = prefs.chatNick.ifBlank { "Аноним" }
-        val qs = "action=chat_send&id=${enc(prefs.getInstallId())}&name=${enc(nick)}&platform=Android&text=${enc(text.take(400))}"
+        val nick = ThemePrefs.getChatNick(context).ifBlank { "Аноним" }
+        val qs = "action=chat_send&id=${enc(ThemePrefs.getInstallId(context))}&name=${enc(nick)}&platform=Android&text=${enc(text.take(400))}"
         io.execute {
             val raw = httpGet("$ANALYTICS_URL?$qs")
             val ok = try { JSONObject(raw ?: "").optBoolean("ok", false) } catch (_: Exception) { false }
@@ -128,7 +125,6 @@ object BackendClient {
         }
     }
 
-    // === АДМИН-ПАНЕЛЬ СТАТИСТИКИ ===
     fun fetchAdminStats(adminKey: String, onResult: (AdminStats?) -> Unit) {
         io.execute {
             val raw = httpGet("$ANALYTICS_URL?action=stats&key=${enc(adminKey)}&t=${System.currentTimeMillis()}")
@@ -192,16 +188,15 @@ object AlertsManager {
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
     }
 
-    fun checkAndNotifyChanges(context: Context, bundle: ScheduleBundle) {
-        val prefs = ThemePrefs(context)
-        if (!prefs.notifyChanges || bundle.changes.isEmpty() || !canNotify(context)) return
+    fun checkAndNotifyChanges(context: Context, data: ScheduleData) {
+        if (!ThemePrefs.isNotifyChanges(context) || data.changes.isEmpty() || !canNotify(context)) return
 
-        val hash = "${bundle.activeWeek}|${bundle.changes.joinToString(";")}"
-        if (hash == prefs.lastNotifiedChangesHash) return
-        prefs.lastNotifiedChangesHash = hash
+        val hash = "${data.activeWeek}|${data.changes.joinToString(";")}"
+        if (hash == ThemePrefs.getLastChangesHash(context)) return
+        ThemePrefs.setLastChangesHash(context, hash)
 
         ensureChannels(context)
-        val preview = bundle.changes.take(3).joinToString("\n")
+        val preview = data.changes.take(3).joinToString("\n")
         val launchIntent = context.packageManager.getLaunchIntentForPackage(context.packageName)
         val pi = PendingIntent.getActivity(
             context, 101, launchIntent ?: Intent(),
@@ -210,8 +205,8 @@ object AlertsManager {
 
         val notif = NotificationCompat.Builder(context, CH_CHANGES)
             .setSmallIcon(android.R.drawable.ic_dialog_info)
-            .setContentTitle("Изменения в расписании (${bundle.changes.size})")
-            .setContentText(bundle.changes.first())
+            .setContentTitle("Изменения в расписании (${data.changes.size})")
+            .setContentText(data.changes.first())
             .setStyle(NotificationCompat.BigTextStyle().bigText(preview))
             .setAutoCancel(true)
             .setContentIntent(pi)
@@ -220,26 +215,24 @@ object AlertsManager {
         (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).notify(2001, notif)
     }
 
-    // Вызывается при фоновом обновлении виджета: предупреждает за 10-15 мин до первой пары или за 3 мин до конца перемены
-    fun checkBellReminder(context: Context, state: DayState) {
-        val prefs = ThemePrefs(context)
-        if (!prefs.notifyBeforeLesson || !canNotify(context)) return
+    fun checkBellReminder(context: Context, state: WidgetUiState) {
+        if (!ThemePrefs.isNotifyBells(context) || !canNotify(context)) return
         val sp = context.getSharedPreferences("ktmops_bell_alerts", Context.MODE_PRIVATE)
         val cal = Calendar.getInstance()
         val dayStamp = "${cal.get(Calendar.YEAR)}_${cal.get(Calendar.DAY_OF_YEAR)}"
 
         val (alertKey, title, body) = when {
-            state.mode == "before" && state.remainText.endsWith("мин") -> {
-                val mins = state.remainText.filter { it.isDigit() }.toIntOrNull() ?: 99
+            state.mode == "before" && state.ringUnit == "МИН" -> {
+                val mins = state.ringText.toIntOrNull() ?: 99
                 if (mins in 5..15) {
                     val room = if (state.roomText.isNotBlank()) " · каб. ${state.roomText}" else ""
-                    Triple("${dayStamp}_first", "Скоро 1-я пара (${state.remainText})", "${state.mainTitle}$room")
+                    Triple("${dayStamp}_first", "Скоро пара ($mins мин)", "${state.mainTitle}$room")
                 } else return
             }
-            state.mode == "break" && state.remainText.endsWith("мин") -> {
-                val mins = state.remainText.filter { it.isDigit() }.toIntOrNull() ?: 99
+            state.mode == "break" && state.ringUnit == "МИН" -> {
+                val mins = state.ringText.toIntOrNull() ?: 99
                 if (mins in 1..3) {
-                    Triple("${dayStamp}_brk_${state.highlightPair}", "Перемена заканчивается ($mins мин)", state.nextText)
+                    Triple("${dayStamp}_brk_${state.highlightedPair}", "Перемена заканчивается ($mins мин)", "${state.nextLabel} ${state.nextSubj}")
                 } else return
             }
             else -> return
