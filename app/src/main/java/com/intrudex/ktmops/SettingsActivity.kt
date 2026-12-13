@@ -1,7 +1,15 @@
 package com.intrudex.ktmops
 
+import android.Manifest
+import android.app.AlertDialog
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.*
 import android.graphics.drawable.GradientDrawable
+import android.os.Build
 import android.os.Bundle
 import android.text.InputType
 import android.util.TypedValue
@@ -10,6 +18,8 @@ import android.view.View
 import android.widget.*
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -118,6 +128,14 @@ class SettingsActivity : AppCompatActivity() {
         ScheduleWidgetProvider.renderAllForContext(this)
     }
 
+    private fun ensureNotifPermission() {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.POST_NOTIFICATIONS), 901)
+        }
+    }
+
     private fun matchParent() = FrameLayout.LayoutParams(
         FrameLayout.LayoutParams.MATCH_PARENT,
         FrameLayout.LayoutParams.MATCH_PARENT
@@ -157,7 +175,6 @@ class SettingsActivity : AppCompatActivity() {
 
         mainCol.removeAllViews()
 
-        // === ВЕРХНЯЯ ПАНЕЛЬ ===
         val topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -198,7 +215,6 @@ class SettingsActivity : AppCompatActivity() {
         })
         mainCol.addView(topBar)
 
-        // === ЖИВОЙ ПРЕДПРОСМОТР ВИДЖЕТА ===
         val previewHolder = FrameLayout(this).apply {
             setPadding(dp(16f), dp(8f), dp(16f), dp(11f))
             setBackgroundColor(ThemePrefs.withAlpha(colors.cardAlt, 195))
@@ -215,7 +231,6 @@ class SettingsActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1f))
         })
 
-        // === СКРОЛЛ СО ВСЕМИ НАСТРОЙКАМИ ===
         scrollContainer = ScrollView(this).apply {
             isVerticalScrollBarEnabled = false
             clipToPadding = false
@@ -227,9 +242,7 @@ class SettingsActivity : AppCompatActivity() {
             setPadding(dp(16f), dp(12f), dp(16f), navBottomInset + dp(34f))
         }
 
-        // -------------------------------------------------------------
-        // 1. ТЕМЫ ОФОРМЛЕНИЯ (12 РАЗНООБРАЗНЫХ ТЕМ)
-        // -------------------------------------------------------------
+        // 1. ТЕМЫ ОФОРМЛЕНИЯ (12) + ЭКСПОРТ/ИМПОРТ
         content.addView(sectionTitle("ТЕМЫ ОФОРМЛЕНИЯ (12)", colors, tfBold))
         val themeCard = makeSectionCard(cfg, colors)
         val themes = AppThemeId.values()
@@ -263,7 +276,6 @@ class SettingsActivity : AppCompatActivity() {
                     }
                 }
 
-                // Двухцветный превью-кружок темы (фон + акцент)
                 val dot = View(this).apply {
                     layoutParams = LinearLayout.LayoutParams(dp(14f), dp(14f)).apply { marginEnd = dp(6f) }
                     background = GradientDrawable(
@@ -288,7 +300,6 @@ class SettingsActivity : AppCompatActivity() {
             themeCard.addView(row)
         }
 
-        // Акцентный цвет (2 ряда по 6) + ручной HEX
         themeCard.addView(subLabel("Акцентный цвет", colors, tfBold, topDp = 16f))
         for (r in 0 until 2) {
             val swatchRow = LinearLayout(this).apply {
@@ -326,39 +337,48 @@ class SettingsActivity : AppCompatActivity() {
             applyAndRefreshWidget()
             rebuildUi()
         })
+
+        // Экспорт и импорт пресета дизайна
+        val presetRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(12f), 0, 0)
+        }
+        presetRow.addView(makeActionBtn("Поделиться темой", false, colors, tfBold) {
+            val code = ThemePrefs.exportPresetCode(this)
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            cm.setPrimaryClip(ClipData.newPlainText("KTMOPS Theme", code))
+            Toast.makeText(this, "Код темы скопирован в буфер", Toast.LENGTH_SHORT).show()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        presetRow.addView(makeActionBtn("Вставить код темы", false, colors, tfBold) {
+            showImportPresetDialog(colors, tfReg, tfBold)
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = dp(8f)
+            }
+        })
+        themeCard.addView(presetRow)
         content.addView(themeCard)
 
-        // -------------------------------------------------------------
-        // 2. ЗАДНИЙ ФОН (ПЕРЕЛИВ / ГРАДИЕНТ / ФОТО / ОДНОТОННЫЙ)
-        // -------------------------------------------------------------
+        // 2. ЗАДНИЙ ФОН
         content.addView(sectionTitle("ЗАДНИЙ ФОН И ПЕРЕЛИВЫ", colors, tfBold))
         val bgCard = makeSectionCard(cfg, colors)
 
         bgCard.addView(subLabel("Фон приложения", colors, tfBold, topDp = 0f))
-        bgCard.addView(makeSegmentedRow(
-            BgMode.values().toList(),
-            cfg.appBgMode,
-            { it.title },
-            colors, tfReg, tfBold
-        ) { mode ->
+        bgCard.addView(makeSegmentedRow(BgMode.values().toList(), cfg.appBgMode, { it.title }, colors, tfReg, tfBold) { mode ->
             ThemePrefs.setAppBgMode(this, mode)
             applyAndRefreshWidget()
             rebuildUi()
         })
 
         bgCard.addView(subLabel("Фон виджета", colors, tfBold, topDp = 14f))
-        bgCard.addView(makeSegmentedRow(
-            BgMode.values().toList(),
-            cfg.widgetBgMode,
-            { it.title },
-            colors, tfReg, tfBold
-        ) { mode ->
+        bgCard.addView(makeSegmentedRow(BgMode.values().toList(), cfg.widgetBgMode, { it.title }, colors, tfReg, tfBold) { mode ->
             ThemePrefs.setWidgetBgMode(this, mode)
             applyAndRefreshWidget()
             rebuildUi()
         })
 
-        // Кнопки загрузки фото для фона приложения и виджета
         val hasAppPhoto = ThemePrefs.hasFile(this, ThemePrefs.FILE_APP_BG)
         val hasWidgetPhoto = ThemePrefs.hasFile(this, ThemePrefs.FILE_WIDGET_BG)
 
@@ -413,109 +433,78 @@ class SettingsActivity : AppCompatActivity() {
         }
         bgCard.addView(widPhotoRow)
 
-        // Настройка 3 цветов перелива / градиента
         bgCard.addView(subLabel("Цвета перелива / градиента (1 · 2 · 3)", colors, tfBold, topDp = 16f))
         bgCard.addView(makeAuroraColorPicker("Цвет 1", cfg.auroraColor1, colors, tfReg, tfBold) { hex ->
-            ThemePrefs.setAuroraColor(this, 1, hex)
-            applyAndRefreshWidget()
-            rebuildUi()
+            ThemePrefs.setAuroraColor(this, 1, hex); applyAndRefreshWidget(); rebuildUi()
         })
         bgCard.addView(makeAuroraColorPicker("Цвет 2", cfg.auroraColor2, colors, tfReg, tfBold) { hex ->
-            ThemePrefs.setAuroraColor(this, 2, hex)
-            applyAndRefreshWidget()
-            rebuildUi()
+            ThemePrefs.setAuroraColor(this, 2, hex); applyAndRefreshWidget(); rebuildUi()
         })
         bgCard.addView(makeAuroraColorPicker("Цвет 3", cfg.auroraColor3, colors, tfReg, tfBold) { hex ->
-            ThemePrefs.setAuroraColor(this, 3, hex)
-            applyAndRefreshWidget()
-            rebuildUi()
+            ThemePrefs.setAuroraColor(this, 3, hex); applyAndRefreshWidget(); rebuildUi()
         })
 
         bgCard.addView(makeSliderRow("Яркость перелива / градиента", cfg.auroraIntensity, 15, 100, { "$it%" }, colors, tfBold, tfReg) { v ->
-            ThemePrefs.setAuroraIntensity(this, v)
-            bgView.applyConfig(ThemePrefs.load(this))
-            updateLivePreview()
+            ThemePrefs.setAuroraIntensity(this, v); bgView.applyConfig(ThemePrefs.load(this)); updateLivePreview()
         })
         bgCard.addView(makeSliderRow("Скорость перелива (приложение)", cfg.auroraSpeed, 15, 220, { "$it%" }, colors, tfBold, tfReg) { v ->
-            ThemePrefs.setAuroraSpeed(this, v)
-            bgView.applyConfig(ThemePrefs.load(this))
+            ThemePrefs.setAuroraSpeed(this, v); bgView.applyConfig(ThemePrefs.load(this))
         })
         bgCard.addView(makeSliderRow("Угол градиента", cfg.gradientAngle, 0, 360, { "$it°" }, colors, tfBold, tfReg) { v ->
-            ThemePrefs.setGradientAngle(this, v)
-            bgView.applyConfig(ThemePrefs.load(this))
-            updateLivePreview()
+            ThemePrefs.setGradientAngle(this, v); bgView.applyConfig(ThemePrefs.load(this)); updateLivePreview()
         })
         bgCard.addView(makeSliderRow("Непрозрачность фона виджета", cfg.widgetBgAlpha, 0, 100, { "$it%" }, colors, tfBold, tfReg) { v ->
-            ThemePrefs.setWidgetBgAlpha(this, v)
-            updateLivePreview()
+            ThemePrefs.setWidgetBgAlpha(this, v); updateLivePreview()
         })
         if (hasWidgetPhoto) {
             bgCard.addView(makeSliderRow("Затемнение фото виджета", cfg.widgetPhotoDim, 0, 90, { "$it%" }, colors, tfBold, tfReg) { v ->
-                ThemePrefs.setWidgetPhotoDim(this, v)
-                updateLivePreview()
+                ThemePrefs.setWidgetPhotoDim(this, v); updateLivePreview()
             })
         }
         if (hasAppPhoto) {
             bgCard.addView(makeSliderRow("Затемнение фото приложения", cfg.appPhotoDim, 0, 90, { "$it%" }, colors, tfBold, tfReg) { v ->
-                ThemePrefs.setAppPhotoDim(this, v)
-                bgView.applyConfig(ThemePrefs.load(this))
+                ThemePrefs.setAppPhotoDim(this, v); bgView.applyConfig(ThemePrefs.load(this))
             })
         }
         content.addView(bgCard)
 
-        // -------------------------------------------------------------
-        // 3. ЧАСТИЦЫ, НОВЫЙ ГОД И СНЕГ НА БЛОКАХ
-        // -------------------------------------------------------------
+        // 3. ЧАСТИЦЫ И НОВЫЙ ГОД
         content.addView(sectionTitle("ЧАСТИЦЫ И НОВОГОДНИЕ ЭФФЕКТЫ", colors, tfBold))
         val fxCard = makeSectionCard(cfg, colors)
 
         fxCard.addView(subLabel("Тип частиц", colors, tfBold, topDp = 0f))
         val pModes = ParticleMode.values().toList()
         fxCard.addView(makeSegmentedRow(pModes.subList(0, 4), cfg.particleMode, { it.title }, colors, tfReg, tfBold) { m ->
-            ThemePrefs.setParticleMode(this, m)
-            applyAndRefreshWidget()
-            rebuildUi()
+            ThemePrefs.setParticleMode(this, m); applyAndRefreshWidget(); rebuildUi()
         })
         fxCard.addView(makeSegmentedRow(pModes.subList(4, pModes.size), cfg.particleMode, { it.title }, colors, tfReg, tfBold) { m ->
-            ThemePrefs.setParticleMode(this, m)
-            applyAndRefreshWidget()
-            rebuildUi()
+            ThemePrefs.setParticleMode(this, m); applyAndRefreshWidget(); rebuildUi()
         }.apply { setPadding(0, dp(6f), 0, 0) })
 
         if (cfg.particleMode != ParticleMode.NONE) {
             fxCard.addView(makeSliderRow("Количество частиц", cfg.particleCount, 10, 130, { "$it" }, colors, tfBold, tfReg) { v ->
-                ThemePrefs.setParticleCount(this, v)
-                particleView.applyConfig(ThemePrefs.load(this))
-                updateLivePreview()
+                ThemePrefs.setParticleCount(this, v); particleView.applyConfig(ThemePrefs.load(this)); updateLivePreview()
             })
             fxCard.addView(makeSliderRow("Скорость частиц", cfg.particleSpeed, 25, 220, { "$it%" }, colors, tfBold, tfReg) { v ->
-                ThemePrefs.setParticleSpeed(this, v)
-                particleView.applyConfig(ThemePrefs.load(this))
+                ThemePrefs.setParticleSpeed(this, v); particleView.applyConfig(ThemePrefs.load(this))
             })
             fxCard.addView(makeSliderRow("Размер частиц", cfg.particleSize, 50, 180, { "$it%" }, colors, tfBold, tfReg) { v ->
-                ThemePrefs.setParticleSize(this, v)
-                particleView.applyConfig(ThemePrefs.load(this))
-                updateLivePreview()
+                ThemePrefs.setParticleSize(this, v); particleView.applyConfig(ThemePrefs.load(this)); updateLivePreview()
             })
         }
 
         fxCard.addView(makeToggleRow("Снежные сугробы на блоках в приложении", cfg.snowCapsApp, colors, tfReg) { checked ->
-            ThemePrefs.setSnowCapsApp(this, checked)
-            rebuildUi()
+            ThemePrefs.setSnowCapsApp(this, checked); rebuildUi()
         })
         fxCard.addView(makeToggleRow("Снежная шапка сверху виджета", cfg.snowCapsWidget, colors, tfReg) { checked ->
-            ThemePrefs.setSnowCapsWidget(this, checked)
-            applyAndRefreshWidget()
+            ThemePrefs.setSnowCapsWidget(this, checked); applyAndRefreshWidget()
         })
         fxCard.addView(makeToggleRow("Новогодняя гирлянда (приложение + виджет)", cfg.garlandEnabled, colors, tfReg) { checked ->
-            ThemePrefs.setGarlandEnabled(this, checked)
-            applyAndRefreshWidget()
+            ThemePrefs.setGarlandEnabled(this, checked); applyAndRefreshWidget()
         })
         content.addView(fxCard)
 
-        // -------------------------------------------------------------
-        // 4. ШРИФТЫ (8 ШРИФТОВ + ЗАГРУЗКА СВОЕГО TTF/OTF)
-        // -------------------------------------------------------------
+        // 4. ШРИФТЫ
         content.addView(sectionTitle("ШРИФТЫ И ТИПОГРАФИКА", colors, tfBold))
         val fontCard = makeSectionCard(cfg, colors)
 
@@ -548,9 +537,7 @@ class SettingsActivity : AppCompatActivity() {
                         if (f == AppFontId.CUSTOM && !ThemePrefs.hasCustomFont(this@SettingsActivity)) {
                             pickCustomFont.launch(arrayOf("*/*"))
                         } else {
-                            ThemePrefs.setFont(this@SettingsActivity, f)
-                            applyAndRefreshWidget()
-                            rebuildUi()
+                            ThemePrefs.setFont(this@SettingsActivity, f); applyAndRefreshWidget(); rebuildUi()
                         }
                     }
                 }
@@ -569,17 +556,14 @@ class SettingsActivity : AppCompatActivity() {
             primary = false,
             colors = colors,
             tfBold = tfBold
-        ) {
-            pickCustomFont.launch(arrayOf("*/*"))
-        }.apply {
+        ) { pickCustomFont.launch(arrayOf("*/*")) }.apply {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         })
         if (hasCustomFont) {
             customFontRow.addView(makeActionBtn("Удалить", false, colors, tfBold) {
                 ThemePrefs.deleteFile(this, ThemePrefs.FILE_CUSTOM_FONT)
                 if (cfg.font == AppFontId.CUSTOM) ThemePrefs.setFont(this, AppFontId.SANS)
-                applyAndRefreshWidget()
-                rebuildUi()
+                applyAndRefreshWidget(); rebuildUi()
             }.apply {
                 layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
                     marginStart = dp(8f)
@@ -589,47 +573,29 @@ class SettingsActivity : AppCompatActivity() {
         fontCard.addView(customFontRow)
 
         fontCard.addView(makeSliderRow("Размер текста виджета", (cfg.fontScale * 100).toInt(), 80, 125, { "$it%" }, colors, tfBold, tfReg) { v ->
-            ThemePrefs.setFontScale(this, v / 100f)
-            updateLivePreview()
+            ThemePrefs.setFontScale(this, v / 100f); updateLivePreview()
         })
         fontCard.addView(makeSliderRow("Размер текста приложения", (cfg.appFontScale * 100).toInt(), 85, 120, { "$it%" }, colors, tfBold, tfReg) { v ->
             ThemePrefs.setAppFontScale(this, v / 100f)
         })
         content.addView(fontCard)
 
-        // -------------------------------------------------------------
-        // 5. ГЕОМЕТРИЯ, ВИДЖЕТ, КАРТОЧКИ И ДЕТАЛИ
-        // -------------------------------------------------------------
-        content.addView(sectionTitle("ВИДЖЕТ, КАРТОЧКИ И АНИМАЦИИ", colors, tfBold))
+        // 5. ВИДЖЕТ, КАРТОЧКИ И УВЕДОМЛЕНИЯ
+        content.addView(sectionTitle("ВИДЖЕТ, КАРТОЧКИ И УВЕДОМЛЕНИЯ", colors, tfBold))
         val geomCard = makeSectionCard(cfg, colors)
 
         geomCard.addView(subLabel("Стиль таймера на виджете", colors, tfBold, topDp = 0f))
-        geomCard.addView(makeSegmentedRow(
-            WidgetTimerStyle.values().toList(),
-            cfg.timerStyle,
-            { it.title },
-            colors, tfReg, tfBold
-        ) { st ->
-            ThemePrefs.setTimerStyle(this, st)
-            applyAndRefreshWidget()
-            rebuildUi()
+        geomCard.addView(makeSegmentedRow(WidgetTimerStyle.values().toList(), cfg.timerStyle, { it.title }, colors, tfReg, tfBold) { st ->
+            ThemePrefs.setTimerStyle(this, st); applyAndRefreshWidget(); rebuildUi()
         })
 
         geomCard.addView(subLabel("Плотность виджета", colors, tfBold, topDp = 14f))
-        geomCard.addView(makeSegmentedRow(
-            WidgetDensity.values().toList(),
-            cfg.widgetDensity,
-            { it.title },
-            colors, tfReg, tfBold
-        ) { d ->
-            ThemePrefs.setWidgetDensity(this, d)
-            applyAndRefreshWidget()
-            rebuildUi()
+        geomCard.addView(makeSegmentedRow(WidgetDensity.values().toList(), cfg.widgetDensity, { it.title }, colors, tfReg, tfBold) { d ->
+            ThemePrefs.setWidgetDensity(this, d); applyAndRefreshWidget(); rebuildUi()
         })
 
         geomCard.addView(makeSliderRow("Скругление виджета", cfg.cornerRadiusDp, 0, 34, { "${it}dp" }, colors, tfBold, tfReg) { v ->
-            ThemePrefs.setCornerRadius(this, v)
-            updateLivePreview()
+            ThemePrefs.setCornerRadius(this, v); updateLivePreview()
         })
         geomCard.addView(makeSliderRow("Скругление карточек приложения", cfg.cardRadiusDp, 6, 30, { "${it}dp" }, colors, tfBold, tfReg) { v ->
             ThemePrefs.setCardRadius(this, v)
@@ -638,21 +604,25 @@ class SettingsActivity : AppCompatActivity() {
             ThemePrefs.setCardAlpha(this, v)
         })
         geomCard.addView(makeSliderRow("Толщина рамок", cfg.borderWidthDp, 0, 3, { "${it}dp" }, colors, tfBold, tfReg) { v ->
-            ThemePrefs.setBorderWidth(this, v)
-            updateLivePreview()
+            ThemePrefs.setBorderWidth(this, v); updateLivePreview()
         })
 
+        geomCard.addView(makeToggleRow("Пуш-уведомления о заменах в расписании", ThemePrefs.isNotifyChanges(this), colors, tfReg) { checked ->
+            ThemePrefs.setNotifyChanges(this, checked)
+            if (checked) ensureNotifPermission()
+        })
+        geomCard.addView(makeToggleRow("Напоминания до 1-й пары и конца перемены", ThemePrefs.isNotifyBells(this), colors, tfReg) { checked ->
+            ThemePrefs.setNotifyBells(this, checked)
+            if (checked) ensureNotifPermission()
+        })
         geomCard.addView(makeToggleRow("Рамка вокруг виджета", cfg.showBorder, colors, tfReg) { checked ->
-            ThemePrefs.setShowBorder(this, checked)
-            applyAndRefreshWidget()
+            ThemePrefs.setShowBorder(this, checked); applyAndRefreshWidget()
         })
         geomCard.addView(makeToggleRow("Показывать кабинеты в виджете", cfg.showRooms, colors, tfReg) { checked ->
-            ThemePrefs.setShowRooms(this, checked)
-            applyAndRefreshWidget()
+            ThemePrefs.setShowRooms(this, checked); applyAndRefreshWidget()
         })
         geomCard.addView(makeToggleRow("Показывать пометки (сем / зач)", cfg.showNotes, colors, tfReg) { checked ->
-            ThemePrefs.setShowNotes(this, checked)
-            applyAndRefreshWidget()
+            ThemePrefs.setShowNotes(this, checked); applyAndRefreshWidget()
         })
         geomCard.addView(makeToggleRow("Показывать ФИО прямо в списке пар", cfg.showTeacherHint, colors, tfReg) { checked ->
             ThemePrefs.setShowTeacherHint(this, checked)
@@ -672,9 +642,7 @@ class SettingsActivity : AppCompatActivity() {
         }
         content.addView(geomCard)
 
-        // -------------------------------------------------------------
-        // 6. ГРУППА, ИСТОЧНИК ДАННЫХ И ПРАВКИ
-        // -------------------------------------------------------------
+        // 6. ГРУППА, ИСТОЧНИК ДАННЫХ И АДМИНКА
         content.addView(sectionTitle("ГРУППА И ИСТОЧНИК ДАННЫХ", colors, tfBold))
         val dataCard = makeSectionCard(cfg, colors)
 
@@ -692,13 +660,13 @@ class SettingsActivity : AppCompatActivity() {
             orientation = LinearLayout.HORIZONTAL
             setPadding(0, dp(8f), 0, 0)
         }
-        quickRepoRow.addView(makeActionBtn("raspisanie", false, colors, tfBold) {
-            urlInput.setText("https://intrudex812.github.io/raspisanie/schedule.json")
+        quickRepoRow.addView(makeActionBtn("raw (быстрый)", false, colors, tfBold) {
+            urlInput.setText(ScheduleEngine.DEFAULT_JSON_URL)
         }.apply {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         })
-        quickRepoRow.addView(makeActionBtn("raspisanie-2", false, colors, tfBold) {
-            urlInput.setText("https://intrudex812.github.io/raspisanie-2/schedule.json")
+        quickRepoRow.addView(makeActionBtn("Pages", false, colors, tfBold) {
+            urlInput.setText(ScheduleEngine.FALLBACK_JSON_URL)
         }.apply {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
                 marginStart = dp(8f)
@@ -744,6 +712,19 @@ class SettingsActivity : AppCompatActivity() {
             })
         }
 
+        dataCard.addView(makeActionBtn("Панель аналитики (Admin)", false, colors, tfBold) {
+            val i = Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                putExtra("open_admin", true)
+            }
+            startActivity(i)
+            finish()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(8f)
+            }
+        })
+
         content.addView(dataCard)
 
         scrollContainer.addView(content)
@@ -751,6 +732,46 @@ class SettingsActivity : AppCompatActivity() {
 
         updateLivePreview()
         scrollContainer.post { scrollContainer.scrollTo(0, scrollY) }
+    }
+
+    private fun showImportPresetDialog(colors: ThemeColors, tfReg: Typeface, tfBold: Typeface) {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18f), dp(18f), dp(18f), dp(18f))
+            background = makeBoxDrawable(18f, colors.card, colors.border, 1f)
+        }
+        box.addView(TextView(this).apply {
+            text = "Импорт темы"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+            setTextColor(colors.textPrimary)
+            typeface = tfBold
+        })
+        val input = makeInput("", "Вставь код KTMOPS:...", colors, tfReg).apply {
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(10f)
+            }
+        }
+        box.addView(input)
+
+        val dialog = AlertDialog.Builder(this).setView(box).create()
+        dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
+
+        box.addView(makeActionBtn("Применить тему", true, colors, tfBold) {
+            val ok = ThemePrefs.importPresetCode(this, input.text.toString())
+            if (ok) {
+                dialog.dismiss()
+                applyAndRefreshWidget()
+                rebuildUi()
+                Toast.makeText(this, "Тема применена!", Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(this, "Некорректный код темы", Toast.LENGTH_SHORT).show()
+            }
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(12f)
+            }
+        })
+        dialog.show()
     }
 
     private fun sectionTitle(text: String, colors: ThemeColors, tfBold: Typeface): TextView {
