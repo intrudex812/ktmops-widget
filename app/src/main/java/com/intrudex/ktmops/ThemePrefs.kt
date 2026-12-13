@@ -4,8 +4,11 @@ import android.content.Context
 import android.graphics.*
 import android.media.ExifInterface
 import android.net.Uri
+import android.util.Base64
+import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.util.UUID
 
 enum class AppThemeId(
     val title: String,
@@ -173,6 +176,14 @@ object ThemePrefs {
     private const val K_JSON_URL = "custom_json_url"
     private const val K_OCR_KEY = "ocr_api_key"
 
+    private const val K_INSTALL_ID = "install_id"
+    private const val K_CHAT_NICK = "chat_nick"
+    private const val K_ADMIN_KEY = "admin_key"
+    private const val K_LAST_PING = "last_ping_ms"
+    private const val K_NOTIFY_CHANGES = "notify_changes"
+    private const val K_NOTIFY_BELLS = "notify_bells"
+    private const val K_LAST_CHANGES_HASH = "last_changes_hash"
+
     val accentPresets = listOf(
         "#FF5A1F" to "Оранж",
         "#38BDF8" to "Голубой",
@@ -333,8 +344,90 @@ object ThemePrefs {
     fun setJsonUrl(c: Context, v: String) = update(c) { it.putString(K_JSON_URL, v.trim()) }
     fun setOcrApiKey(c: Context, v: String) = update(c) { it.putString(K_OCR_KEY, v.trim().ifEmpty { "helloworld" }) }
 
+    fun getInstallId(context: Context): String {
+        val sp = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val saved = sp.getString(K_INSTALL_ID, null)
+        if (!saved.isNullOrBlank()) return saved
+        val fresh = "and_" + UUID.randomUUID().toString().replace("-", "").take(12)
+        sp.edit().putString(K_INSTALL_ID, fresh).apply()
+        return fresh
+    }
+
+    fun getChatNick(c: Context): String = c.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getString(K_CHAT_NICK, "") ?: ""
+    fun setChatNick(c: Context, v: String) = update(c) { it.putString(K_CHAT_NICK, v.trim().take(24)) }
+
+    fun getAdminKey(c: Context): String = c.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getString(K_ADMIN_KEY, "") ?: ""
+    fun setAdminKey(c: Context, v: String) = update(c) { it.putString(K_ADMIN_KEY, v.trim()) }
+
+    fun getLastPingMs(c: Context): Long = c.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getLong(K_LAST_PING, 0L)
+    fun setLastPingMs(c: Context, v: Long) = update(c) { it.putLong(K_LAST_PING, v) }
+
+    fun isNotifyChanges(c: Context): Boolean = c.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getBoolean(K_NOTIFY_CHANGES, true)
+    fun setNotifyChanges(c: Context, v: Boolean) = update(c) { it.putBoolean(K_NOTIFY_CHANGES, v) }
+
+    fun isNotifyBells(c: Context): Boolean = c.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getBoolean(K_NOTIFY_BELLS, true)
+    fun setNotifyBells(c: Context, v: Boolean) = update(c) { it.putBoolean(K_NOTIFY_BELLS, v) }
+
+    fun getLastChangesHash(c: Context): String = c.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getString(K_LAST_CHANGES_HASH, "") ?: ""
+    fun setLastChangesHash(c: Context, v: String) = update(c) { it.putString(K_LAST_CHANGES_HASH, v) }
+
+    fun exportPresetCode(context: Context): String {
+        val cfg = load(context)
+        val obj = JSONObject()
+            .put("th", cfg.theme.name)
+            .put("ac", cfg.accentHex)
+            .put("abg", cfg.appBgMode.name)
+            .put("wbg", cfg.widgetBgMode.name)
+            .put("a1", cfg.auroraColor1)
+            .put("a2", cfg.auroraColor2)
+            .put("a3", cfg.auroraColor3)
+            .put("fn", cfg.font.name)
+            .put("pm", cfg.particleMode.name)
+            .put("ca", cfg.cardAlpha)
+            .put("cr", cfg.cardRadiusDp)
+            .put("sa", cfg.snowCapsApp)
+            .put("sw", cfg.snowCapsWidget)
+            .put("gr", cfg.garlandEnabled)
+        val b64 = Base64.encodeToString(obj.toString().toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+        return "KTMOPS:$b64"
+    }
+
+    fun importPresetCode(context: Context, code: String): Boolean {
+        return try {
+            val clean = code.trim().removePrefix("KTMOPS:")
+            val o = JSONObject(String(Base64.decode(clean, Base64.DEFAULT), Charsets.UTF_8))
+            update(context) { e ->
+                o.optString("th").takeIf { it.isNotBlank() }?.let { e.putString(K_THEME, it) }
+                o.optString("ac").takeIf { it.isNotBlank() }?.let { e.putString(K_ACCENT, it) }
+                o.optString("abg").takeIf { it.isNotBlank() }?.let { e.putString(K_APP_BG_MODE, it) }
+                o.optString("wbg").takeIf { it.isNotBlank() }?.let { e.putString(K_WIDGET_BG_MODE, it) }
+                o.optString("a1").takeIf { it.isNotBlank() }?.let { e.putString(K_AURORA_1, it) }
+                o.optString("a2").takeIf { it.isNotBlank() }?.let { e.putString(K_AURORA_2, it) }
+                o.optString("a3").takeIf { it.isNotBlank() }?.let { e.putString(K_AURORA_3, it) }
+                o.optString("fn").takeIf { it.isNotBlank() }?.let { e.putString(K_FONT, it) }
+                o.optString("pm").takeIf { it.isNotBlank() }?.let { e.putString(K_PARTICLE_MODE, it) }
+                if (o.has("ca")) e.putInt(K_CARD_ALPHA, o.optInt("ca", 82))
+                if (o.has("cr")) e.putInt(K_CARD_RADIUS, o.optInt("cr", 20))
+                if (o.has("sa")) e.putBoolean(K_SNOW_APP, o.optBoolean("sa", true))
+                if (o.has("sw")) e.putBoolean(K_SNOW_WIDGET, o.optBoolean("sw", true))
+                if (o.has("gr")) e.putBoolean(K_GARLAND, o.optBoolean("gr", false))
+            }
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     fun reset(context: Context) {
+        val keepId = getInstallId(context)
+        val keepNick = getChatNick(context)
+        val keepAdmin = getAdminKey(context)
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().clear().apply()
+        update(context) {
+            it.putString(K_INSTALL_ID, keepId)
+            if (keepNick.isNotBlank()) it.putString(K_CHAT_NICK, keepNick)
+            if (keepAdmin.isNotBlank()) it.putString(K_ADMIN_KEY, keepAdmin)
+        }
         deleteFile(context, FILE_WIDGET_BG)
         deleteFile(context, FILE_APP_BG)
         deleteFile(context, FILE_CUSTOM_FONT)
